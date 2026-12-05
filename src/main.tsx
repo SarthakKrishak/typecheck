@@ -16,6 +16,18 @@ const isClassic = path.endsWith("/classic");
 const ClassicApp = lazy(() => import('./App.tsx'));
 const OverlayView = lazy(() => import('./components/Overlay.tsx').then((m) => ({ default: m.OverlayView })));
 
+// A tab left open across a deploy can try to load a chunk that no longer
+// exists. Reload once to pick up the new build instead of breaking.
+window.addEventListener('vite:preloadError', (e) => {
+  try {
+    if (sessionStorage.getItem('tc-chunk-reload')) return;
+    sessionStorage.setItem('tc-chunk-reload', '1');
+  } catch { /* storage blocked: still reload once */ }
+  e.preventDefault();
+  window.location.reload();
+});
+window.addEventListener('load', () => { try { sessionStorage.removeItem('tc-chunk-reload'); } catch { /* ignore */ } });
+
 if (isClassic || isOverlay) {
   // The classic UI's fonts load only where they're used, without blocking paint.
   const l = document.createElement('link');
@@ -24,12 +36,29 @@ if (isClassic || isOverlay) {
   document.head.appendChild(l);
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <Suspense fallback={null}>
-        {isOverlay ? <OverlayView /> : isClassic ? <ClassicApp /> : <ArenaApp />}
-      </Suspense>
-    </ErrorBoundary>
-  </StrictMode>,
-)
+/**
+ * The arena's look depends on its hand-drawn fonts. Rendering before they
+ * arrive means text first lays out in a fallback font and then jumps when
+ * the real one swaps in (layout shift on every reload). Wait for them,
+ * capped so a slow network never blocks the page for long. The service
+ * worker caches the font files, so repeat visits are instant.
+ */
+function arenaFontsReady(): Promise<unknown> {
+  if (isClassic || isOverlay || !('fonts' in document)) return Promise.resolve();
+  const load = Promise.all(
+    ['1em "Permanent Marker"', '1em "Patrick Hand"', '1em "Courier Prime"'].map((f) => document.fonts.load(f)),
+  );
+  return Promise.race([load, new Promise((r) => setTimeout(r, 1200))]).catch(() => undefined);
+}
+
+void arenaFontsReady().then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <Suspense fallback={null}>
+          {isOverlay ? <OverlayView /> : isClassic ? <ClassicApp /> : <ArenaApp />}
+        </Suspense>
+      </ErrorBoundary>
+    </StrictMode>,
+  )
+});

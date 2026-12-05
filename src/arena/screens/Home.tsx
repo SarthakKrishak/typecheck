@@ -120,7 +120,7 @@ export function Home({ onEnter, onPractice }: { onEnter: () => void; onPractice:
 
         <div className="relative mt-8 a-card p-2 md:p-3 a-tilt-r" style={{ transform: "rotate(0.4deg)" }}>
           <div className="relative overflow-hidden" style={{ borderRadius: "10px 22px 10px 18px" }}>
-            <ArenaCanvas scene={scene} label="Two stickmen fighting in a wrestling ring surrounded by a cheering crowd" />
+            <ArenaCanvas scene={scene} maxDpr={1.5} label="Two stickmen fighting in a wrestling ring surrounded by a cheering crowd" />
             <div className="absolute inset-x-0 top-0 p-2 md:p-4 flex justify-between gap-4 pointer-events-none">
               <div className="w-[30%] text-left">
                 <div className="a-hud-name text-sm md:text-base mb-1">{name || "YOU"}</div>

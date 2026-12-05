@@ -24,7 +24,10 @@ export function Lobby({
   useEffect(() => { scene.setColor(profile.color); }, [profile.color, scene]);
   useEffect(() => { scene.setStyle(profile.style); }, [profile.style, scene]);
   // Pre-render the crowd audio while the player sets up (no sound plays yet).
-  useEffect(() => { void warmCrowd(); }, []);
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 400));
+    idle(() => void warmCrowd());
+  }, []);
   // Keep your leaderboard entry (name, colour, record) in sync.
   useEffect(() => { submitStats(); }, [profile.name, profile.color, profile.style]);
 

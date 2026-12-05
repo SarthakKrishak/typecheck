@@ -5,7 +5,7 @@ import type { Scene } from "../render/scene";
  * Hosts a canvas Scene: fits it to the container width, keeps it crisp on
  * HiDPI screens and pauses the loop while the canvas is off-screen.
  */
-export const ArenaCanvas = memo(function ArenaCanvas({ scene, className, label }: { scene: Scene; className?: string; label: string }) {
+export const ArenaCanvas = memo(function ArenaCanvas({ scene, className, label, maxDpr = 2 }: { scene: Scene; className?: string; label: string; maxDpr?: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -19,7 +19,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ scene, className, label }
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const dpr = Math.min(maxDpr, window.devicePixelRatio || 1);
       const w = Math.max(1, Math.round(rect.width * dpr));
       const h = Math.max(1, Math.round((rect.width * scene.height / scene.width) * dpr));
       // Assigning width/height clears the canvas and reallocates; only do it on real changes.
@@ -55,7 +55,7 @@ export const ArenaCanvas = memo(function ArenaCanvas({ scene, className, label }
       ro.disconnect();
       io.disconnect();
     };
-  }, [scene]);
+  }, [scene, maxDpr]);
 
   return (
     <canvas

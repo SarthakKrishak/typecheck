@@ -2,6 +2,9 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Paint the arena's paper background from the very first frame (no dark flash before JS runs). -->
+    <script>if (!/\/(classic|overlay)\/?$/.test(location.pathname)) document.documentElement.dataset.app = "arena";</script>
+    <style>html[data-app="arena"],html[data-app="arena"] body{background:#fbf7ee;color:#1b1b1f;margin:0}</style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
     <!-- Primary SEO -->

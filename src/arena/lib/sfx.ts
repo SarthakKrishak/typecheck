@@ -524,29 +524,35 @@ async function renderCrowd(mode: "murmur" | "roar"): Promise<AudioBuffer> {
   }
 
   const rendered = await oc.startRendering();
-  addApplause(rendered, roar ? 70 : 2.5, roar ? 0.75 : 0.5);
+  await addApplause(rendered, roar ? 70 : 2.5, roar ? 0.75 : 0.5);
   return loopable(rendered, FADE);
 }
 
-/** Procedural applause: many short, band-limited hand claps. */
-function addApplause(b: AudioBuffer, perSecond: number, level: number) {
+/** Let the browser breathe: post-processing runs in small slices so it never janks a frame. */
+const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
+
+/** Procedural applause: many short, band-limited hand claps (time-sliced). */
+async function addApplause(b: AudioBuffer, perSecond: number, level: number) {
   const SR = b.sampleRate;
   const L = b.getChannelData(0), R = b.getChannelData(1);
   const total = Math.floor((b.length / SR) * perSecond);
   for (let k = 0; k < total; k++) {
+    if (k % 24 === 23) await breathe();
     const start = Math.floor(Math.random() * (b.length - SR * 0.06));
     const amp = (0.03 + Math.random() * 0.13) * level;
     const tau = (0.003 + Math.random() * 0.009) * SR;
     const len = Math.floor(tau * 6);
     const pan = Math.random();
     const lpA = 0.35 + Math.random() * 0.45; // per-clap timbre
-    let lp = 0, prev = 0;
+    let lp = 0, prev = 0, env = amp;
+    const decay = Math.exp(-1 / tau); // per-sample envelope step (no exp() per sample)
     for (let i = 0; i < len; i++) {
       const w = Math.random() * 2 - 1;
       lp += (w - lp) * lpA;
       const hpv = lp - prev; // crude high-pass → "papery" clap
       prev = lp;
-      const s = hpv * amp * Math.exp(-i / tau) * (i < 20 ? i / 20 : 1);
+      const s = hpv * env * (i < 20 ? i / 20 : 1);
+      env *= decay;
       L[start + i] = (L[start + i] ?? 0) + s * (1 - pan);
       R[start + i] = (R[start + i] ?? 0) + s * pan;
     }

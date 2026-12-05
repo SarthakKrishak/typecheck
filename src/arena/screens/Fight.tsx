@@ -262,7 +262,7 @@ export function Fight({
         {/* Ring */}
         <div className="relative a-card p-1.5 overflow-hidden">
           <div className="overflow-hidden" style={{ borderRadius: "8px 20px 8px 16px" }}>
-            <ArenaCanvas scene={scene} label="The fight: your stickman versus your opponent in the ring" />
+            <ArenaCanvas scene={scene} maxDpr={1.5} label="The fight: your stickman versus your opponent in the ring" />
           </div>
           {phase !== "over" && countLabel && (
             <div className="a-countdown"><span key={countLabel}>{countLabel}</span></div>

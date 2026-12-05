@@ -28,8 +28,14 @@ export default defineConfig(({ command }) => {
         ],
       },
       workbox: {
-        globPatterns: ["**/*.{js,css,html,svg,woff2,wav}"],
+        // HTML is NOT precached: a precached index.html can outlive a deploy and
+        // point at JS the new service worker just deleted (blank page). Pages go
+        // network-first (cached copy only when offline); hashed assets precache.
+        globPatterns: ["**/*.{js,css,svg,woff2,wav}"],
+        navigateFallback: null,
+        cleanupOutdatedCaches: true,
         runtimeCaching: [
+          { urlPattern: ({ request }) => request.mode === "navigate", handler: "NetworkFirst", options: { cacheName: "pages", networkTimeoutSeconds: 4, expiration: { maxEntries: 8 } } },
           { urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i, handler: "CacheFirst", options: { cacheName: "google-fonts-cache", expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 } } },
           { urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i, handler: "CacheFirst", options: { cacheName: "gstatic-fonts-cache", expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365 } } },
         ],

@@ -50,6 +50,11 @@ const HAZE = "#5d5950";
 const W = 960, H = 540;
 const GROUND = 404;
 const LAYER_MS = 83;
+/** Background layers are hazy pencil work; ~1.3 px per logical px is plenty and
+ *  cuts fill cost >3x on HiDPI screens. Fighters/FX stay at full resolution. */
+const LAYER_MAX_SCALE = 1.3;
+/** Main-thread time per frame we allow for repainting the cached layers. */
+const FRAME_BUDGET_MS = 3;
 
 // Ring geometry (perspective box)
 const MAT_BACK_Y = 384, MAT_FRONT_Y = 418;
@@ -68,12 +73,27 @@ function mix(a: string, b: string, k: number): string {
   return `#${((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1)}`;
 }
 
-type Layer = { c: HTMLCanvasElement; x: CanvasRenderingContext2D; k: number; frame: number };
+/**
+ * A double-buffered, time-sliced layer: the next frame is painted into
+ * `work` a few milliseconds at a time (a generator yields between chunks)
+ * and swapped into `show` once complete. The main thread never blocks on
+ * the crowd, so typing and the fighters stay at 60 fps; slower machines
+ * simply animate the crowd at a lower rate.
+ */
+type Layer = {
+  show: HTMLCanvasElement;
+  work: HTMLCanvasElement;
+  wx: CanvasRenderingContext2D;
+  ready: boolean;
+  job: Iterator<void> | null;
+  startedAt: number;
+};
 function makeLayer(): Layer | null {
   if (typeof document === "undefined") return null;
-  const c = document.createElement("canvas");
-  const x = c.getContext("2d");
-  return x ? { c, x, k: 0, frame: -1 } : null;
+  const a = document.createElement("canvas");
+  const b = document.createElement("canvas");
+  const wx = b.getContext("2d");
+  return a.getContext("2d") && wx ? { show: a, work: b, wx, ready: false, job: null, startedAt: -1e9 } : null;
 }
 
 export class ArenaScene implements Scene {
@@ -88,6 +108,10 @@ export class ArenaScene implements Scene {
   onStumble?: (by: Side) => void;
 
   private fans: Fan[] = [];
+  private tiers: Fan[][] = [];
+  private standers: Fan[] = [];
+  private fronters: Fan[] = [];
+  private flip = false;
   private fx: Fx[] = [];
   private timers: { at: number; fn: () => void }[] = [];
   private now = 0;
@@ -161,6 +185,9 @@ export class ArenaScene implements Scene {
       fans.push(person({ x, y: 566 + r() * 10, s: 1.25 + r() * 0.2, tier: 0, kind: "front" }));
     }
     this.fans = fans;
+    this.tiers = STAND_ROWS.map((_, i) => fans.filter((f) => f.kind === "seat" && f.tier === i));
+    this.standers = fans.filter((f) => f.kind === "stand");
+    this.fronters = fans.filter((f) => f.kind === "front");
   }
 
   /* ── Choreography ─────────────────────────────────────────── */
@@ -291,43 +318,65 @@ export class ArenaScene implements Scene {
   draw(ctx: CanvasRenderingContext2D) {
     const t = this.now / 1000;
     const k = ctx.getTransform().a || 1;
-    const frame = Math.floor(this.now / LAYER_MS);
-    const pen: Pen = { ctx, boil: frame, rough: 1.4 };
-    this.refresh(this.back, k, frame, (p) => this.paintBack(p, frame * LAYER_MS / 1000));
-    this.refresh(this.front, k, frame, (p) => this.paintFront(p, frame * LAYER_MS / 1000));
+    const pen: Pen = { ctx, boil: Math.floor(this.now / LAYER_MS), rough: 1.4 };
+    this.pump(Math.min(k, LAYER_MAX_SCALE));
 
     ctx.save();
     if (this.shake > 0.3) ctx.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
-    if (this.back) ctx.drawImage(this.back.c, 0, 0, W, H);
-    else this.paintBack(pen, t);
+    if (this.back) ctx.drawImage(this.back.show, 0, 0, W, H);
+    else for (const _ of this.paintBackGen(pen, t)) { /* no offscreen: paint inline */ }
     const lFront = this.left.busy && !this.right.busy;
     for (const fi of lFront ? [this.right, this.left] : [this.left, this.right]) fi.draw(pen, GROUND, t);
-    if (this.front) ctx.drawImage(this.front.c, 0, 0, W, H);
-    else this.paintFront(pen, t);
+    if (this.front) ctx.drawImage(this.front.show, 0, 0, W, H);
+    else for (const _ of this.paintFrontGen(pen, t)) { /* no offscreen: paint inline */ }
     this.drawFx(pen);
     ctx.restore();
   }
 
-  private refresh(layer: Layer | null, k: number, frame: number, paint: (p: Pen) => void) {
-    if (!layer) return;
-    const pw = Math.round(W * k), ph = Math.round(H * k);
-    if (layer.c.width !== pw || layer.c.height !== ph) {
-      layer.c.width = pw;
-      layer.c.height = ph;
-      layer.frame = -1;
+  /** Advance the layer painters within this frame's time budget. */
+  private pump(scale: number) {
+    const deadline = performance.now() + FRAME_BUDGET_MS;
+    const jobs: [Layer | null, (p: Pen, t: number) => Generator<void>][] = [
+      [this.back, (p, t) => this.paintBackGen(p, t)],
+      [this.front, (p, t) => this.paintFrontGen(p, t)],
+    ];
+    if ((this.flip = !this.flip)) jobs.reverse(); // share the budget fairly
+    for (const [L, gen] of jobs) {
+      if (!L) continue;
+      const pw = Math.round(W * scale), ph = Math.round(H * scale);
+      if (L.show.width !== pw || L.show.height !== ph) {
+        L.show.width = L.work.width = pw;
+        L.show.height = L.work.height = ph;
+        L.ready = false;
+        L.job = null;
+      }
+      if (!L.job && (!L.ready || this.now - L.startedAt >= LAYER_MS)) {
+        L.startedAt = this.now;
+        L.wx.setTransform(1, 0, 0, 1, 0, 0);
+        L.wx.clearRect(0, 0, pw, ph);
+        L.wx.setTransform(scale, 0, 0, scale, 0, 0);
+        L.job = gen({ ctx: L.wx, boil: Math.floor(this.now / LAYER_MS), rough: 1.4 }, this.now / 1000);
+      }
+      if (!L.job) continue;
+      const blocking = !L.ready; // the very first frame must be complete
+      for (;;) {
+        if (L.job.next().done) {
+          const shown = L.show;
+          L.show = L.work;
+          L.work = shown;
+          L.wx = shown.getContext("2d")!;
+          L.ready = true;
+          L.job = null;
+          break;
+        }
+        if (!blocking && performance.now() > deadline) break;
+      }
     }
-    if (layer.frame === frame) return;
-    layer.frame = frame;
-    const x = layer.x;
-    x.setTransform(1, 0, 0, 1, 0, 0);
-    x.clearRect(0, 0, pw, ph);
-    x.setTransform(k, 0, 0, k, 0, 0);
-    paint({ ctx: x, boil: frame, rough: 1.4 });
   }
 
   /* ── Background layer ─────────────────────────────────────── */
 
-  private paintBack(pen: Pen, t: number) {
+  private *paintBackGen(pen: Pen, t: number): Generator<void> {
     const { ctx } = pen;
     ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, W, H);
@@ -348,8 +397,10 @@ export class ArenaScene implements Scene {
       text(pen, "EXIT", x, 101.5, { size: 8, color: "#d9f99d", font: "'Courier Prime', monospace" });
     }
 
-    this.paintStands(pen, t);
+    yield;
+    yield* this.paintStandsGen(pen, t);
     this.paintTruss(pen);
+    yield;
 
     // Volumetric spotlights (screen blend brightens the dark stands).
     ctx.save();
@@ -369,17 +420,24 @@ export class ArenaScene implements Scene {
       ctx.fill();
     });
     ctx.restore();
+    yield;
 
     this.paintRingBack(pen);
-    for (const f of this.fans) if (f.kind === "stand") this.drawStanding(pen, f, t);
+    yield;
+    for (const f of this.standers) this.drawStanding(pen, f, t);
   }
 
-  private paintStands(pen: Pen, t: number) {
+  private *paintStandsGen(pen: Pen, t: number): Generator<void> {
     const { ctx } = pen;
-    STAND_ROWS.forEach((y, tier) => {
+    for (let tier = 0; tier < STAND_ROWS.length; tier++) {
+      const y = STAND_ROWS[tier]!;
       const s = 0.27 + tier * 0.062;
       const depth = 1 - tier / (STAND_ROWS.length - 1);
-      for (const f of this.fans) if (f.kind === "seat" && f.tier === tier) this.drawSeated(pen, f, t);
+      const row = this.tiers[tier] ?? [];
+      for (let i = 0; i < row.length; i++) {
+        this.drawSeated(pen, row[i]!, t);
+        if (i % 14 === 13) yield;
+      }
       // Riser / seat-backs of this row hide the fans' laps.
       const h = 7 + 12 * s;
       ctx.fillStyle = mix("#8b8578", "#3a3731", depth * 0.6);
@@ -400,7 +458,8 @@ export class ArenaScene implements Scene {
         line(pen, ax - aw, y - 30 * s - 4, ax - aw, y + h, 9300 + tier + ax, { width: 1.2, color: "#2a2824", passes: 1, rough: 0.5 });
         line(pen, ax + aw, y - 30 * s - 4, ax + aw, y + h, 9400 + tier + ax, { width: 1.2, color: "#2a2824", passes: 1, rough: 0.5 });
       }
-    });
+      yield;
+    }
     // Atmospheric haze between the stands and the ring.
     const hz = ctx.createLinearGradient(0, 200, 0, 380);
     hz.addColorStop(0, "rgba(251,247,238,0)");
@@ -564,7 +623,7 @@ export class ArenaScene implements Scene {
 
   /* ── Foreground layer ─────────────────────────────────────── */
 
-  private paintFront(pen: Pen, t: number) {
+  private *paintFrontGen(pen: Pen, t: number): Generator<void> {
     const { ctx } = pen;
     // Front ropes, translucent so fighters stay readable
     FRONT_ROPES.forEach((h, i) => {
@@ -596,6 +655,7 @@ export class ArenaScene implements Scene {
     ctx.fillRect(335, 428, 290, 36);
     rect(pen, 335, 428, 290, 36, 9860, { width: 2 });
     text(pen, "TYPECHECK ARENA", 480, 447, { size: 23, color: INK });
+    yield;
     // Ring steps (front-left corner)
     for (let i = 0; i < 3; i++) {
       const sx = 98 + i * 14, sy = 446 + i * 12;
@@ -615,7 +675,8 @@ export class ArenaScene implements Scene {
     ctx.fillStyle = "#cfc7b5";
     ctx.fillRect(0, bot, W, H - bot);
     hatch(pen, 0, bot, W, H - bot, 9, 9920, { alpha: 0.25 });
-    for (const f of this.fans) if (f.kind === "stand") this.drawStanding(pen, f, t, true);
+    for (const f of this.standers) this.drawStanding(pen, f, t, true);
+    yield;
     const by = 494;
     line(pen, 0, by, W, by, 9930, { width: 3, color: "#45423c" });
     line(pen, 0, by + 26, W, by + 26, 9931, { width: 2.4, color: "#45423c" });
@@ -626,7 +687,11 @@ export class ArenaScene implements Scene {
     ctx.stroke();
     for (let x = 60; x < W; x += 140) line(pen, x, by - 2, x, by + 34, 9940 + x, { width: 3.2, color: "#3a3833" });
 
-    for (const f of this.fans) if (f.kind === "front") this.drawFront(pen, f, t);
+    yield;
+    for (let i = 0; i < this.fronters.length; i++) {
+      this.drawFront(pen, this.fronters[i]!, t);
+      if (i % 3 === 2) yield;
+    }
   }
 
   /* ── People ───────────────────────────────────────────────── */
@@ -1017,18 +1082,34 @@ export class ShowcaseScene implements Scene {
     this.fighter.update(dt, this.now / 1000);
   }
 
+  private bg: HTMLCanvasElement | null = null;
+  private bgK = 0;
+
+  /** Spotlight + floor never change: paint them once per resolution. */
+  private backdrop(k: number) {
+    if (this.bg && this.bgK === k) return this.bg;
+    const c = this.bg ?? document.createElement("canvas");
+    c.width = Math.round(this.width * k);
+    c.height = Math.round(this.height * k);
+    const x = c.getContext("2d")!;
+    x.setTransform(k, 0, 0, k, 0, 0);
+    const g = x.createRadialGradient(this.width / 2, this.ground, 10, this.width / 2, this.ground, this.width * 0.55);
+    g.addColorStop(0, "rgba(255,228,92,0.35)");
+    g.addColorStop(1, "rgba(255,228,92,0)");
+    x.fillStyle = g;
+    x.fillRect(0, 0, this.width, this.height);
+    const pen: Pen = { ctx: x, boil: 0, rough: 1.4 };
+    line(pen, 30, this.ground + 3, this.width - 30, this.ground + 3, 77, { width: 2.4 });
+    hatch(pen, 50, this.ground + 6, this.width - 100, 14, 9, 78, { alpha: 0.35 });
+    this.bg = c;
+    this.bgK = k;
+    return c;
+  }
+
   draw(ctx: CanvasRenderingContext2D) {
     const pen: Pen = { ctx, boil: Math.floor(this.now / LAYER_MS), rough: 1.4 };
     ctx.clearRect(0, 0, this.width, this.height);
-    ctx.save();
-    const g = ctx.createRadialGradient(this.width / 2, this.ground, 10, this.width / 2, this.ground, this.width * 0.55);
-    g.addColorStop(0, "rgba(255,228,92,0.35)");
-    g.addColorStop(1, "rgba(255,228,92,0)");
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, this.width, this.height);
-    ctx.restore();
-    line(pen, 30, this.ground + 3, this.width - 30, this.ground + 3, 77, { width: 2.4 });
-    hatch(pen, 50, this.ground + 6, this.width - 100, 14, 9, 78, { alpha: 0.35 });
+    if (typeof document !== "undefined") ctx.drawImage(this.backdrop(ctx.getTransform().a || 1), 0, 0, this.width, this.height);
     this.fighter.draw(pen, this.ground, this.now / 1000);
   }
 }

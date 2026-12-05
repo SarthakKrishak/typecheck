@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { arenaFor, trophyDelta, type FightStyle } from "../game/rules";
+import { arenaFor, isSport, trophyDelta, type FightStyle, type Sport } from "../game/rules";
 
 /* ═══════════════════════════════════════════════════════════════════
    Arena player store — profile + career, persisted in localStorage.
@@ -11,6 +11,8 @@ export type FighterProfile = {
   color: string;
   style: FightStyle;
   catchphrase: string;
+  /** Favourite discipline: boxing, kung fu or fencing. */
+  sport: Sport;
 };
 
 export type Career = {
@@ -113,7 +115,7 @@ export const useArenaStore = create<State>()(
   persist(
     (set, get) => ({
       clientId: newId(),
-      profile: { name: legacyName(), color: "#e63946", style: "brawler", catchphrase: "" },
+      profile: { name: legacyName(), color: "#e63946", style: "brawler", catchphrase: "", sport: "boxing" },
       career: { ...EMPTY },
       history: [],
       audio: DEFAULT_AUDIO,
@@ -170,7 +172,10 @@ export const useArenaStore = create<State>()(
           ...(p.audio ?? {}),
           mute: { ...DEFAULT_AUDIO.mute, ...(p.audio?.mute ?? {}), ...(p.muted ? { master: true } : {}) },
         };
-        return { ...current, ...p, audio };
+        // Fill in fields added after a save was written (e.g. sport).
+        const profile = { ...current.profile, ...(p.profile ?? {}) };
+        if (!isSport(profile.sport)) profile.sport = "boxing";
+        return { ...current, ...p, profile, audio };
       },
       partialize: (s) => ({ clientId: s.clientId, profile: s.profile, career: s.career, history: s.history, audio: s.audio }),
     },

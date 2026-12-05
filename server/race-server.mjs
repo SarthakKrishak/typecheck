@@ -47,6 +47,9 @@ const ARENA_MINS = [0, 150, 400, 750, 1200, 1800, 2600];
 const LB_FILE = process.env.LEADERBOARD_FILE || "./data/leaderboard.json";
 const LB_MAX = 50_000;
 const LB_RATE = 30; // requests / minute / IP
+const LB_NEW_MAX = 1800; // trophies a brand-new entry may claim
+const LB_NEW_MAX_PLAYED = 2000; // and matches
+const lbCache = new Map(); // "arena:limit" -> { at, body }
 const lb = new Map(); // pid -> entry
 const lbHits = new Map(); // ip -> { n, reset }
 let lbDirty = false;
@@ -86,8 +89,20 @@ function lbJson(res, code, body) {
   res.end(JSON.stringify(body));
 }
 
+/**
+ * The caller's real IP. Behind Cloudflare (Render) use CF-Connecting-IP; else
+ * the RIGHTMOST X-Forwarded-For hop (appended by our proxy). The leftmost
+ * entry is client-supplied and trivially spoofable.
+ */
+function clientIp(req) {
+  const cf = req.headers["cf-connecting-ip"];
+  if (typeof cf === "string" && cf) return cf.trim();
+  const xff = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
+  return xff.length ? xff[xff.length - 1] : req.socket.remoteAddress || "?";
+}
+
 function lbRateOk(req) {
-  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "?").split(",")[0].trim();
+  const ip = clientIp(req);
   const now = Date.now();
   const h = lbHits.get(ip);
   if (!h || now > h.reset) { lbHits.set(ip, { n: 1, reset: now + 60_000 }); return true; }
@@ -102,17 +117,26 @@ function handleLeaderboard(req, res, url) {
   if (req.method === "GET") {
     const id = Math.max(0, Math.min(ARENA_MINS.length - 1, Number(url.searchParams.get("arena")) | 0));
     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 50));
+    const key = `${id}:${limit}`;
+    const hit = lbCache.get(key);
+    if (hit && Date.now() - hit.at < 3000) { lbJson(res, 200, hit.body); return; }
     const [lo, hi] = arenaRange(id);
     const inArena = [...lb.values()].filter((e) => e.trophies >= lo && e.trophies < hi);
     inArena.sort((a, b) => b.trophies - a.trophies || b.wins - a.wins || a.updatedAt - b.updatedAt);
     const players = inArena.slice(0, limit).map(({ pid, name, color, style, trophies, played, wins, bestWpm }) => ({ pid, name, color, style, trophies, played, wins, bestWpm }));
-    lbJson(res, 200, { arena: id, total: inArena.length, players });
+    const body = { arena: id, total: inArena.length, players };
+    lbCache.set(key, { at: Date.now(), body });
+    lbJson(res, 200, body);
     return;
   }
   if (req.method === "POST") {
     let body = "";
     let tooBig = false;
-    req.on("data", (c) => { body += c; if (body.length > 2048) { tooBig = true; req.destroy(); } });
+    req.on("data", (c) => {
+      if (tooBig) return;
+      body += c;
+      if (body.length > 2048) { tooBig = true; body = ""; lbJson(res, 413, { error: "too large" }); }
+    });
     req.on("end", () => {
       if (tooBig) return;
       let m;
@@ -127,20 +151,33 @@ function handleLeaderboard(req, res, url) {
       let wins = Math.min(n(m.wins, 1e6), played);
       let trophies = Math.min(n(m.trophies, 1e6), played * 36);
       if (prev) {
-        // Played/wins never go down; trophies may only rise as fast as new matches allow.
-        played = Math.max(played, prev.played);
+        // Played/wins never go down. New matches can't arrive faster than one
+        // bout takes (~20s incl. intro), so a tampered "played" can't jump.
+        // Growth is earned by elapsed time since the last growth: a real ranked
+        // bout (search + 7.5s intro + fight + result) takes ≥30s.
+        // Honest clients lose nothing: stats are cumulative and catch up later.
+        const maxNew = Math.floor((Date.now() - (prev.grownAt ?? prev.updatedAt)) / 30_000);
+        played = Math.min(Math.max(played, prev.played), prev.played + maxNew);
         wins = Math.max(Math.min(wins, played), prev.wins);
         const newMatches = played - prev.played;
         trophies = Math.min(trophies, prev.trophies + newMatches * 36);
+      } else {
+        // A first submission (or after a server reset) may carry a real local
+        // career, but not an absurd one.
+        trophies = Math.min(trophies, LB_NEW_MAX);
+        played = Math.min(played, LB_NEW_MAX_PLAYED);
+        wins = Math.min(wins, played);
       }
+      const grownAt = !prev || played > prev.played ? Date.now() : (prev.grownAt ?? prev.updatedAt);
       const bestWpm = prev ? Math.max(prev.bestWpm, n(m.bestWpm, 300)) : n(m.bestWpm, 300);
       if (!prev && lb.size >= LB_MAX) {
         let oldest = null;
         for (const e of lb.values()) if (!oldest || e.updatedAt < oldest.updatedAt) oldest = e;
         if (oldest) lb.delete(oldest.pid);
       }
-      lb.set(pid, { pid, name: prof.name, color: prof.color, style: prof.style, trophies, played, wins, bestWpm, updatedAt: Date.now() });
+      lb.set(pid, { pid, name: prof.name, color: prof.color, style: prof.style, trophies, played, wins, bestWpm, updatedAt: Date.now(), grownAt });
       lbDirty = true;
+      lbCache.clear();
       lbJson(res, 200, { ok: true, pid });
     });
     return;
@@ -150,6 +187,11 @@ function handleLeaderboard(req, res, url) {
 
 const PORT = Number(process.env.PORT || 8787);
 const MAX_CONNECTIONS = Math.max(1, Number(process.env.RACE_MAX_CONNECTIONS || 5000));
+const MAX_CONN_PER_IP = Math.max(1, Number(process.env.RACE_MAX_CONN_PER_IP || 12));
+const MAX_MSGS_PER_SEC = 40; // per connection; well above any honest client
+// Optional comma-separated list, e.g. "https://typecheckin.vercel.app,http://localhost:5173".
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean);
+const connsByIp = new Map(); // ip -> count
 const MAX_ROOMS = Math.max(1, Number(process.env.RACE_MAX_ROOMS || 10000));
 const PROTO_V = 1;
 const MAX_NAME = 24;
@@ -175,6 +217,8 @@ const ARENA_PRE_FIGHT_MS = 7_500;
 const ARENA_MAX_DPS = 25; // generous ceiling (~200 WPM with a full combo)
 const ARENA_ACTS = new Set(["jab", "cross", "hook", "kick", "uppercut", "special", "miss"]);
 const mmQueue = []; // connection states waiting for an opponent
+const MM_QUEUE_MAX = 5000;
+const ARENA_SPORTS = new Set(["boxing", "kungfu", "fencing"]);
 let fightSeq = 0;
 
 function arenaProfile(p) {
@@ -222,32 +266,45 @@ function fightDecide(f) {
 }
 
 function mmTryPair() {
-  while (mmQueue.length >= 2) {
-    // Pair the longest-waiting player with the closest trophy count.
-    const a = mmQueue.shift();
-    let bestI = 0;
-    for (let i = 1; i < mmQueue.length; i++) {
-      if (Math.abs(mmQueue[i].stats.trophies - a.stats.trophies) < Math.abs(mmQueue[bestI].stats.trophies - a.stats.trophies)) bestI = i;
+  // Drop anyone whose socket already went away.
+  for (let k = mmQueue.length - 1; k >= 0; k--) if (mmQueue[k].ws.readyState !== 1) mmQueue.splice(k, 1);
+  // Oldest first: pair each waiting player with the closest trophy count
+  // among later arrivals in the same lobby (public, or the same duel code).
+  for (let i = 0; i < mmQueue.length; i++) {
+    const a = mmQueue[i];
+    let bestJ = -1;
+    for (let j = i + 1; j < mmQueue.length; j++) {
+      const c = mmQueue[j];
+      if (c.room !== a.room) continue;
+      if (bestJ < 0 || Math.abs(c.stats.trophies - a.stats.trophies) < Math.abs(mmQueue[bestJ].stats.trophies - a.stats.trophies)) bestJ = j;
     }
-    const b = mmQueue.splice(bestI, 1)[0];
-    if (a.ws.readyState !== 1) { mmQueue.unshift(b); continue; }
-    if (b.ws.readyState !== 1) { mmQueue.unshift(a); continue; }
-    const now = Date.now();
-    const f = {
-      id: ++fightSeq,
-      players: [a, b],
-      state: [{ dealt: 0, self: 0, seq: 0 }, { dealt: 0, self: 0, seq: 0 }],
-      startsAt: now + ARENA_PRE_FIGHT_MS,
-      over: false,
-      timer: null,
-    };
-    f.timer = setTimeout(() => fightDecide(f), ARENA_PRE_FIGHT_MS + ARENA_ROUND_MS + 1200);
-    a.fight = f; a.idx = 0;
-    b.fight = f; b.idx = 1;
-    const words = a.words;
-    send(a.ws, { t: "mm.matched", opponent: { ...b.profile, stats: b.stats }, words, startsIn: ARENA_PRE_FIGHT_MS });
-    send(b.ws, { t: "mm.matched", opponent: { ...a.profile, stats: a.stats }, words, startsIn: ARENA_PRE_FIGHT_MS });
+    if (bestJ < 0) continue;
+    const b = mmQueue[bestJ];
+    mmQueue.splice(bestJ, 1);
+    mmQueue.splice(i, 1);
+    i--;
+    startArenaFight(a, b);
   }
+}
+
+function startArenaFight(a, b) {
+  const now = Date.now();
+  const f = {
+    id: ++fightSeq,
+    players: [a, b],
+    state: [{ dealt: 0, self: 0, seq: 0 }, { dealt: 0, self: 0, seq: 0 }],
+    startsAt: now + ARENA_PRE_FIGHT_MS,
+    over: false,
+    timer: null,
+  };
+  f.timer = setTimeout(() => fightDecide(f), ARENA_PRE_FIGHT_MS + ARENA_ROUND_MS + 1200);
+  a.fight = f; a.idx = 0;
+  b.fight = f; b.idx = 1;
+  const words = a.words;
+  // The venue sport is the longest-waiting player's choice.
+  const sport = a.sport || "boxing";
+  send(a.ws, { t: "mm.matched", opponent: { ...b.profile, stats: b.stats }, words, sport, startsIn: ARENA_PRE_FIGHT_MS });
+  send(b.ws, { t: "mm.matched", opponent: { ...a.profile, stats: a.stats }, words, sport, startsIn: ARENA_PRE_FIGHT_MS });
 }
 
 /** Returns true when the message belonged to the arena protocol. */
@@ -260,6 +317,11 @@ function handleArena(ws, m, st) {
     if (st.fight || mmQueue.includes(st)) return true;
     const words = arenaWords(m.words);
     if (!words) { send(ws, { t: "reject", reason: "Bad word list" }); return true; }
+    if (mmQueue.length >= MM_QUEUE_MAX) { send(ws, { t: "reject", reason: "Matchmaking is busy — try again shortly" }); return true; }
+    st.sport = ARENA_SPORTS.has(m.sport) ? m.sport : "boxing";
+    // Private duel: only players sharing the same code are paired.
+    const room = typeof m.room === "string" ? m.room.toUpperCase() : "";
+    st.room = /^[A-Z0-9]{4,8}$/.test(room) ? room : "";
     st.ws = ws;
     st.profile = arenaProfile(m.profile);
     st.stats = arenaStats(m.stats);
@@ -453,7 +515,27 @@ httpServer.on("upgrade", (req, socket, head) => {
     socket.destroy();
     return;
   }
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+  const origin = String(req.headers.origin || "");
+  if (ALLOWED_ORIGINS.length && !ALLOWED_ORIGINS.includes(origin)) {
+    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const ip = clientIp(req);
+  if ((connsByIp.get(ip) || 0) >= MAX_CONN_PER_IP) {
+    socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.ip = ip;
+    connsByIp.set(ip, (connsByIp.get(ip) || 0) + 1);
+    ws.once("close", () => {
+      const n = (connsByIp.get(ip) || 1) - 1;
+      if (n <= 0) connsByIp.delete(ip); else connsByIp.set(ip, n);
+    });
+    wss.emit("connection", ws, req);
+  });
 });
 
 wss.on("connection", (ws) => {
@@ -470,8 +552,17 @@ wss.on("connection", (ws) => {
   let clientId = null;
   let welcomed = false;
   const arenaState = { ws, fight: null, idx: 0, arena: false };
+  let msgWindow = Date.now();
+  let msgCount = 0;
 
   ws.on("message", (buf) => {
+    // Flood guard: an honest client sends a few messages per second.
+    const nowMs = Date.now();
+    if (nowMs - msgWindow >= 1000) { msgWindow = nowMs; msgCount = 0; }
+    if (++msgCount > MAX_MSGS_PER_SEC) {
+      try { ws.close(1008, "Too many messages"); } catch {}
+      return;
+    }
     let m;
     try {
       m = JSON.parse(String(buf));

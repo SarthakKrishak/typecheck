@@ -8,7 +8,7 @@ import { useArenaStore, type FighterProfile } from "../store/useArenaStore";
 import { submitStats } from "../net/leaderboard";
 import { ArenaProgress, CareerGrid, HpBar, SoundMixer, Stat } from "../components/ui";
 import {
-  crowdAmbience, crowdLevel, sfxBell, sfxCheer, sfxDrum, sfxKeyMiss, sfxKnockdown, sfxPunch, sfxStumble, sfxWhoosh,
+  crowdAmbience, crowdLevel, sfxBell, sfxCheer, sfxDrum, sfxKeyMiss, sfxKnockdown, sfxPunch, sfxStumble, sfxTouch, sfxWhoosh,
 } from "../lib/sfx";
 
 type Phase = "countdown" | "fight" | "over";
@@ -23,9 +23,9 @@ type Final = {
 export type ExitTo = "home" | "lobby" | "again";
 
 export function Fight({
-  match, me, ranked, venue, onExit,
-}: { match: MatchTicket; me: FighterProfile; ranked: boolean; venue: ArenaInfo; onExit: (to: ExitTo) => void }) {
-  const { opponent, words, startsAt, link } = match;
+  match, me, ranked, duel = false, venue, onExit,
+}: { match: MatchTicket; me: FighterProfile; ranked: boolean; duel?: boolean; venue: ArenaInfo; onExit: (to: ExitTo) => void }) {
+  const { opponent, words, startsAt, link, sport } = match;
   const recordMatch = useArenaStore((s) => s.recordMatch);
   const career = useArenaStore((s) => s.career);
 
@@ -34,6 +34,7 @@ export function Fight({
     s.venue = venue.name.toUpperCase();
     s.venueAccent = venue.accent;
     s.setStyles(me.style, opponent.style);
+    s.setSport(sport);
     return s;
   });
   const [, bump] = useState(0);
@@ -67,7 +68,8 @@ export function Fight({
   /* ── Sound hooks on the scene ───────────────────────────── */
   useEffect(() => {
     scene.onImpact = ({ heavy, ko, kind }) => {
-      sfxPunch(kind === "special" || ko ? "special" : heavy ? "heavy" : "light");
+      if (scene.sport === "fencing") sfxTouch(heavy || ko || kind === "special");
+      else sfxPunch(kind === "special" || ko ? "special" : heavy ? "heavy" : "light");
       if (ko) {
         // Body hits the canvas when the fall animation lands (~0.6s).
         window.setTimeout(sfxKnockdown, 560);
@@ -268,7 +270,7 @@ export function Fight({
             <div className="a-countdown"><span key={countLabel}>{countLabel}</span></div>
           )}
           {showCard && final && (
-            <ResultCard final={final} ranked={ranked} me={me} opponent={opponent.name} career={career} onExit={onExit} />
+            <ResultCard final={final} ranked={ranked} duel={duel} me={me} opponent={opponent.name} career={career} onExit={onExit} />
           )}
         </div>
 
@@ -355,8 +357,8 @@ const WordStrip = memo(function WordStrip({ words, idx, typed, results, waiting 
   );
 });
 
-function ResultCard({ final, ranked, me, opponent, career, onExit }: {
-  final: Final; ranked: boolean; me: FighterProfile; opponent: string;
+function ResultCard({ final, ranked, duel, me, opponent, career, onExit }: {
+  final: Final; ranked: boolean; duel: boolean; me: FighterProfile; opponent: string;
   career: ReturnType<typeof useArenaStore.getState>["career"]; onExit: (to: ExitTo) => void;
 }) {
   const won = final.winner === "L";
@@ -388,7 +390,7 @@ function ResultCard({ final, ranked, me, opponent, career, onExit }: {
               {final.demoted && <span className="a-badge ml-3">⬇ Dropped to {arena.name}</span>}
             </p>
           )}
-          {!ranked && <p className="a-muted mt-1">Practice bout: no trophies at stake.</p>}
+          {!ranked && <p className="a-muted mt-1">{duel ? "Friendly duel" : "Practice bout"}: no trophies at stake.</p>}
         </div>
 
         <hr className="a-divider my-5" />
@@ -410,7 +412,7 @@ function ResultCard({ final, ranked, me, opponent, career, onExit }: {
 
         <div className="mt-6 flex flex-wrap gap-3 justify-center">
           <button ref={primaryRef} type="button" className="a-btn a-btn-red" onClick={() => onExit("again")}>
-            {ranked ? "⚔ Next opponent" : "↻ Rematch"}
+            {duel ? "↻ Rematch your friend" : ranked ? "⚔ Next opponent" : "↻ Rematch"}
           </button>
           <button type="button" className="a-btn" onClick={() => onExit("lobby")}>Lobby</button>
           <button type="button" className="a-btn a-btn-ghost" onClick={() => onExit("home")}>Home</button>

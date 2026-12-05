@@ -34,6 +34,9 @@ export type FightEvents = {
 
 export type Outcome = { winner: Side | null; reason: "ko" | "time" | "forfeit" };
 
+/** WPM is measured over at least 4 s, so the first word can't read as 200 WPM. */
+const MIN_WPM_WINDOW_MIN = 4 / 60;
+
 export const emptySnapshot = (): Snapshot => ({ dealt: 0, self: 0, combo: 0, wpm: 0, acc: 100, act: null, heavy: false, seq: 0 });
 
 export class FightEngine {
@@ -70,7 +73,7 @@ export class FightEngine {
   start(at: number) { this.startedAt = at; }
 
   elapsedMin(now = performance.now()) {
-    return Math.max(1 / 60, (now - this.startedAt) / 60000);
+    return Math.max(MIN_WPM_WINDOW_MIN, (now - this.startedAt) / 60000);
   }
 
   wpm(now = performance.now()) {
@@ -246,7 +249,7 @@ export class BotTypist {
   }
 
   private emit(now: number) {
-    const min = Math.max(1 / 60, (now - this.startedAt) / 60000);
+    const min = Math.max(MIN_WPM_WINDOW_MIN, (now - this.startedAt) / 60000);
     this.snap.wpm = Math.round(this.correctChars / 5 / min);
     this.snap.acc = this.keys ? Math.round(((this.keys - this.wrong) / this.keys) * 1000) / 10 : 100;
     this.snap.seq++;

@@ -51,8 +51,36 @@ export function SwordsLoader() {
   );
 }
 
-export function Searching({ ranked, status, cpuAt, arenaName, onCancel, onSkip }: {
+/** Share panel for a private duel: the invite link, copy and share. */
+function DuelInvite({ code }: { code: string }) {
+  const link = `${location.origin}/?duel=${code}`;
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link); setCopied(true); window.setTimeout(() => setCopied(false), 2000); }
+    catch { (document.getElementById("duel-link") as HTMLInputElement | null)?.select(); }
+  };
+  const canShare = typeof navigator.share === "function";
+  return (
+    <div className="a-card mt-6 w-full max-w-lg p-5 text-left">
+      <div className="a-display text-xl">Send this link to your friend</div>
+      <p className="a-muted">The bout starts as soon as they open it and accept. Code <b className="a-mono">{code}</b></p>
+      <div className="mt-3 flex gap-2 flex-wrap">
+        <input id="duel-link" className="a-input !text-base flex-1 min-w-0" readOnly value={link} onFocus={(e) => e.currentTarget.select()} aria-label="Invite link" />
+        <button type="button" className="a-btn a-btn-sm a-btn-hl" onClick={copy}>{copied ? "Copied!" : "Copy link"}</button>
+        {canShare && (
+          <button type="button" className="a-btn a-btn-sm" onClick={() => navigator.share({ title: "Typecheck Arena duel", text: "I challenge you to a typing fight!", url: link }).catch(() => {})}>
+            Share
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function Searching({ ranked, duel, status, cpuAt, arenaName, onCancel, onSkip }: {
   ranked: boolean;
+  /** Private duel code while waiting for an invited friend. */
+  duel?: string;
   status: string;
   /** performance.now() time a CPU steps in, once queued for a real player. */
   cpuAt: number | null;
@@ -88,10 +116,11 @@ export function Searching({ ranked, status, cpuAt, arenaName, onCancel, onSkip }
       <div className="absolute top-4 right-4 z-20"><SoundMixer /></div>
       <SwordsLoader />
       <h1 className="a-display text-4xl md:text-5xl mt-4">
-        <span className="a-dots">{ranked ? "Searching for an opponent" : "Setting up the ring"}</span>
+        <span className="a-dots">{duel ? "Waiting for your friend" : ranked ? "Searching for an opponent" : "Setting up the ring"}</span>
       </h1>
       <p className="text-xl a-muted mt-3 min-h-[1.8em]" aria-live="polite">{status}</p>
-      {ranked && <p className="a-display text-2xl mt-1">{elapsed}s</p>}
+      {(ranked || duel) && <p className="a-display text-2xl mt-1">{elapsed}s</p>}
+      {duel && <DuelInvite code={duel} />}
       {ranked && cpuAt != null && (
         <div className="mt-4 w-full max-w-sm">
           <p className="a-muted text-lg">

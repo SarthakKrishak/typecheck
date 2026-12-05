@@ -1,6 +1,6 @@
 import { burst, hatch, HIGHLIGHT, INK, line, MARKER_RED, PAPER, PENCIL, rect, rng, text, type Pen } from "./sketch";
 import { attackClip, CLIPS, Fighter, shade } from "./stickman";
-import { ATTACK_SHOUTS, type AttackKind, type FightStyle, type Side } from "../game/rules";
+import { SPORT_SHOUTS, type AttackKind, type FightStyle, type Side, type Sport } from "../game/rules";
 
 /* ═══════════════════════════════════════════════════════════════════
    ArenaScene: a pencil-drawn but physically plausible fight night.
@@ -103,6 +103,10 @@ export class ArenaScene implements Scene {
   right: Fighter;
   venue = "BACKYARD BRAWL";
   venueAccent = "#8a6d3b";
+  /** Venue + gear + moves. Fencing needs more distance (blade reach). */
+  sport: Sport = "boxing";
+  private lampAt = -1e9;
+  private lampSide: Side = "L";
   excitement = 0.15;
   onImpact?: (info: ImpactInfo) => void;
   onStumble?: (by: Side) => void;
@@ -131,6 +135,19 @@ export class ArenaScene implements Scene {
   fighter(side: Side) { return side === "L" ? this.left : this.right; }
   other(side: Side): Side { return side === "L" ? "R" : "L"; }
   setStyles(l: FightStyle, r: FightStyle) { this.left.style = l; this.right.style = r; }
+
+  setSport(sport: Sport) {
+    this.sport = sport;
+    this.left.sport = this.right.sport = sport;
+    const gap = sport === "fencing" ? 112 : 66;
+    this.left.homeX = W / 2 - gap;
+    this.right.homeX = W / 2 + gap;
+    this.left.reset();
+    this.right.reset();
+    // Repaint the venue from scratch on the next frame.
+    if (this.back) { this.back.ready = false; this.back.job = null; }
+    if (this.front) { this.front.ready = false; this.front.job = null; }
+  }
 
   reset() {
     this.left.reset();
@@ -200,7 +217,7 @@ export class ArenaScene implements Scene {
     const atk = this.fighter(by);
     const def = this.fighter(this.other(by));
     if (atk.down || def.down) return;
-    const clip = attackClip(kind);
+    const clip = attackClip(kind, this.sport);
     atk.play(clip);
     atk.setExpression("focus", 400);
     this.after(clip.impactAt ?? 150, () => {
@@ -214,7 +231,8 @@ export class ArenaScene implements Scene {
         def.play(heavy ? CLIPS.hitHeavy! : CLIPS.hit!);
         def.setExpression("hurt", heavy ? 600 : 380);
       }
-      const shouts = opts.ko ? ["K.O.!"] : ATTACK_SHOUTS[kind];
+      const shouts = opts.ko ? [this.sport === "fencing" ? "TOUCHÉ! K.O.!" : "K.O.!"] : SPORT_SHOUTS[this.sport][kind];
+      if (this.sport === "fencing") { this.lampAt = this.now; this.lampSide = by; }
       this.fx.push({
         k: "impact", x: at.x + (by === "L" ? 8 : -8), y: at.y - 6, t0: this.now, dur: big ? 800 : heavy ? 520 : 420,
         label: shouts[Math.floor(Math.random() * shouts.length)]!, size: big ? 70 : heavy ? 50 : 36,
@@ -422,7 +440,9 @@ export class ArenaScene implements Scene {
     ctx.restore();
     yield;
 
-    this.paintRingBack(pen);
+    if (this.sport === "boxing") this.paintRingBack(pen);
+    else if (this.sport === "kungfu") this.paintDojoBack(pen);
+    else this.paintPisteBack(pen);
     yield;
     for (const f of this.standers) this.drawStanding(pen, f, t);
   }
@@ -529,6 +549,130 @@ export class ArenaScene implements Scene {
     text(pen, "● LIVE · FIGHT NIGHT", W / 2, jy + 44, { size: 10, color: shade(this.venueAccent, 0.35), font: "'Courier Prime', monospace" });
   }
 
+  /** Kung fu dojo: tatami on a raised wooden stage, pillars, banner and lanterns. */
+  private paintDojoBack(pen: Pen) {
+    const { ctx } = pen;
+    // Pillars + crossbeam + banner
+    for (const x of [BL - 8, BR + 8]) {
+      ctx.fillStyle = "#7a4b2a";
+      ctx.fillRect(x - 6, 250, 12, MAT_BACK_Y - 250);
+      line(pen, x - 6, 250, x - 6, MAT_BACK_Y, 9700 + x, { width: 1.8 });
+      line(pen, x + 6, 250, x + 6, MAT_BACK_Y, 9701 + x, { width: 1.8 });
+    }
+    ctx.fillStyle = "#5c3a22";
+    ctx.fillRect(BL - 26, 242, BR - BL + 52, 12);
+    rect(pen, BL - 26, 242, BR - BL + 52, 12, 9710, { width: 1.8 });
+    ctx.fillStyle = "#b91c1c";
+    ctx.fillRect(400, 254, 160, 46);
+    rect(pen, 400, 254, 160, 46, 9711, { width: 2 });
+    text(pen, "TYPE-FU", 480, 277, { size: 22, color: "#fde68a" });
+    // Paper lanterns
+    for (const x of [260, 330, 630, 700]) {
+      line(pen, x, 254, x, 268, 9720 + x, { width: 1.2, passes: 1 });
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath(); ctx.ellipse(x, 282, 10, 14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.strokeStyle = "rgba(0,0,0,0.35)"; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x - 10, 278); ctx.lineTo(x + 10, 278); ctx.moveTo(x - 9, 287); ctx.lineTo(x + 9, 287); ctx.stroke();
+    }
+    // Tatami surface with mat borders (perspective grid)
+    ctx.fillStyle = "#e7dfb8";
+    ctx.beginPath();
+    ctx.moveTo(BL, MAT_BACK_Y); ctx.lineTo(BR, MAT_BACK_Y); ctx.lineTo(FR, MAT_FRONT_Y); ctx.lineTo(FL, MAT_FRONT_Y);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = "#3f5a3a"; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i <= 8; i++) {
+      const k = i / 8;
+      ctx.moveTo(BL + (BR - BL) * k, MAT_BACK_Y);
+      ctx.lineTo(FL + (FR - FL) * k, MAT_FRONT_Y);
+    }
+    ctx.moveTo((BL + FL) / 2, (MAT_BACK_Y + MAT_FRONT_Y) / 2);
+    ctx.lineTo((BR + FR) / 2, (MAT_BACK_Y + MAT_FRONT_Y) / 2);
+    ctx.stroke();
+    // Red competition border
+    ctx.strokeStyle = "#b91c1c"; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(BL + 14, MAT_BACK_Y + 2); ctx.lineTo(BR - 14, MAT_BACK_Y + 2); ctx.lineTo(FR - 18, MAT_FRONT_Y - 3); ctx.lineTo(FL + 18, MAT_FRONT_Y - 3); ctx.closePath();
+    ctx.stroke();
+    line(pen, BL, MAT_BACK_Y, BR, MAT_BACK_Y, 9730, { width: 2 });
+    line(pen, BL, MAT_BACK_Y, FL, MAT_FRONT_Y, 9731, { width: 2 });
+    line(pen, BR, MAT_BACK_Y, FR, MAT_FRONT_Y, 9732, { width: 2 });
+  }
+
+  /** Fencing piste: a long metal strip with its markings and the scoring box. */
+  private paintPisteBack(pen: Pen) {
+    const { ctx } = pen;
+    // Raised floor
+    ctx.fillStyle = "#d9d5cb";
+    ctx.beginPath();
+    ctx.moveTo(BL - 40, MAT_BACK_Y); ctx.lineTo(BR + 40, MAT_BACK_Y); ctx.lineTo(FR + 40, MAT_FRONT_Y); ctx.lineTo(FL - 40, MAT_FRONT_Y);
+    ctx.closePath(); ctx.fill();
+    // The piste strip
+    const pl = 110, pr = 850, py0 = 392, py1 = 414;
+    const g = ctx.createLinearGradient(0, py0, 0, py1);
+    g.addColorStop(0, "#c9cfd6"); g.addColorStop(1, "#a9b1ba");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(pl + 14, py0); ctx.lineTo(pr - 14, py0); ctx.lineTo(pr, py1); ctx.lineTo(pl, py1); ctx.closePath(); ctx.fill();
+    // Warning zones (last 2 m) in red, end zones hatched
+    ctx.fillStyle = "rgba(220,38,38,0.25)";
+    ctx.fillRect(pl + 8, py0, 70, py1 - py0);
+    ctx.fillRect(pr - 78, py0, 70, py1 - py0);
+    line(pen, pl + 14, py0, pr - 14, py0, 9740, { width: 1.8 });
+    line(pen, pl, py1, pr, py1, 9741, { width: 2.2 });
+    ctx.strokeStyle = "#f8fafc"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (const x of [480, 480 - 70, 480 + 70, pl + 78, pr - 78]) { ctx.moveTo(x, py0 + 1); ctx.lineTo(x + (x - 480) * 0.03, py1 - 1); }
+    ctx.stroke();
+    // Scoring box on a stand behind the piste
+    ctx.fillStyle = "#2a2925";
+    ctx.fillRect(452, 352, 56, 26);
+    rect(pen, 452, 352, 56, 26, 9750, { width: 1.8 });
+    line(pen, 480, 378, 480, MAT_BACK_Y, 9751, { width: 2.4 });
+    for (const [x, c] of [[466, "#7f1d1d"], [494, "#14532d"]] as const) {
+      ctx.fillStyle = c;
+      ctx.beginPath(); ctx.arc(x, 365, 7, 0, Math.PI * 2); ctx.fill();
+    }
+    // Reels behind each fencer
+    for (const x of [140, 820]) {
+      ctx.fillStyle = "#3f3f46";
+      ctx.fillRect(x - 12, MAT_BACK_Y - 14, 24, 14);
+      rect(pen, x - 12, MAT_BACK_Y - 14, 24, 14, 9760 + x, { width: 1.4 });
+    }
+  }
+
+  /** Front face of the dojo stage or fencing floor (no ropes). */
+  private paintStageFront(pen: Pen) {
+    const { ctx } = pen;
+    const top = MAT_FRONT_Y, bot = 482;
+    if (this.sport === "kungfu") {
+      ctx.fillStyle = "#a9794b";
+      ctx.fillRect(FL, top, FR - FL, bot - top);
+      ctx.strokeStyle = "rgba(60,35,15,0.45)"; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let y = top + 12; y < bot; y += 13) { ctx.moveTo(FL, y); ctx.lineTo(FR, y); }
+      for (let x = FL + 40, i = 0; x < FR; x += 80, i++) { const y = top + 12 + (i % 4) * 13; ctx.moveTo(x, y - 13); ctx.lineTo(x, y); }
+      ctx.stroke();
+      line(pen, FL, top, FR, top, 9770, { width: 2.8 });
+      line(pen, FL, bot, FR, bot, 9771, { width: 2.2 });
+      line(pen, FL, top, FL, bot, 9772, { width: 2.2 });
+      line(pen, FR, top, FR, bot, 9773, { width: 2.2 });
+      ctx.fillStyle = PAPER;
+      ctx.fillRect(345, 428, 270, 36);
+      rect(pen, 345, 428, 270, 36, 9774, { width: 2 });
+      text(pen, "TYPECHECK DOJO", 480, 447, { size: 22, color: "#7f1d1d" });
+    } else {
+      ctx.fillStyle = "#b8b3a8";
+      ctx.fillRect(FL - 40, top, FR - FL + 80, 18);
+      line(pen, FL - 40, top, FR + 40, top, 9780, { width: 2.4 });
+      line(pen, FL - 40, top + 18, FR + 40, top + 18, 9781, { width: 2 });
+      ctx.fillStyle = PAPER;
+      ctx.fillRect(345, 440, 270, 34);
+      rect(pen, 345, 440, 270, 34, 9782, { width: 2 });
+      text(pen, "TYPECHECK SALLE", 480, 458, { size: 21, color: INK });
+    }
+  }
+
   private rope(pen: Pen, x1: number, y1: number, x2: number, y2: number, sag: number, color: string, seed: number, alpha = 1) {
     const { ctx } = pen;
     const r = rng(seed * 31 + pen.boil);
@@ -625,6 +769,10 @@ export class ArenaScene implements Scene {
 
   private *paintFrontGen(pen: Pen, t: number): Generator<void> {
     const { ctx } = pen;
+    if (this.sport !== "boxing") {
+      this.paintStageFront(pen);
+      yield;
+    } else {
     // Front ropes, translucent so fighters stay readable
     FRONT_ROPES.forEach((h, i) => {
       const y = MAT_FRONT_Y - h;
@@ -671,6 +819,8 @@ export class ArenaScene implements Scene {
       this.pad(pen, FL, MAT_FRONT_Y - h, 12, 15, this.left.color, 9900 + i);
       this.pad(pen, FR, MAT_FRONT_Y - h, 12, 15, this.right.color, 9910 + i);
     });
+    }
+    const bot = 482;
     // Floor + steel barricade
     ctx.fillStyle = "#cfc7b5";
     ctx.fillRect(0, bot, W, H - bot);
@@ -944,6 +1094,19 @@ export class ArenaScene implements Scene {
 
   private drawFx(pen: Pen) {
     const { ctx } = pen;
+    if (this.sport === "fencing") {
+      const age = this.now - this.lampAt;
+      if (age < 900) {
+        const x = this.lampSide === "L" ? 466 : 494;
+        const c = this.lampSide === "L" ? "255,64,64" : "64,220,110";
+        const a = age < 700 ? 1 : 1 - (age - 700) / 200;
+        const glow = ctx.createRadialGradient(x, 365, 2, x, 365, 30);
+        glow.addColorStop(0, `rgba(${c},${0.95 * a})`);
+        glow.addColorStop(1, `rgba(${c},0)`);
+        ctx.fillStyle = glow;
+        ctx.beginPath(); ctx.arc(x, 365, 30, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     for (const f of this.fx) {
       const age = this.now - f.t0;
       if (age < 0) continue;
@@ -1052,19 +1215,28 @@ export class ShowcaseScene implements Scene {
   private ground: number;
   animate = true;
 
-  constructor(opts: { color: string; facing?: 1 | -1; width?: number; height?: number; style?: FightStyle }) {
+  constructor(opts: { color: string; facing?: 1 | -1; width?: number; height?: number; style?: FightStyle; sport?: Sport }) {
     this.width = opts.width ?? 420;
     this.height = opts.height ?? 480;
     this.ground = this.height - 70;
     const scale = (this.height - 110) / 128;
     const facing = opts.facing ?? -1;
     // Stand a little "behind" centre so lunges stay inside the frame.
-    this.fighter = new Fighter({ facing, homeX: this.width / 2 - facing * this.width * 0.1, scale, color: opts.color, seed: 5 });
+    this.fighter = new Fighter({ facing, homeX: this.width / 2, scale, color: opts.color, seed: 5 });
+    this.place(opts.sport ?? "boxing");
     this.fighter.style = opts.style ?? "brawler";
+    this.fighter.sport = opts.sport ?? "boxing";
   }
 
   setColor(c: string) { this.fighter.color = c; }
   setStyle(s: FightStyle) { this.fighter.style = s; this.nextMove = this.now + 200; }
+  setSport(s: Sport) { this.fighter.sport = s; this.place(s); this.fighter.reset(); this.nextMove = this.now + 200; }
+
+  /** Stand "behind" centre so lunges (and a blade) stay inside the frame. */
+  private place(s: Sport) {
+    const f = this.fighter;
+    f.homeX = this.width / 2 - f.facing * this.width * (s === "fencing" ? 0.24 : 0.1);
+  }
 
   update(dtMs: number) {
     const dt = Math.min(dtMs, 50);
@@ -1076,7 +1248,7 @@ export class ShowcaseScene implements Scene {
         brawler: ["jab", "kick", "uppercut", "cross", "hook"],
       };
       const list = moves[this.fighter.style];
-      this.fighter.play(attackClip(list[this.moveIdx++ % list.length]!));
+      this.fighter.play(attackClip(list[this.moveIdx++ % list.length]!, this.fighter.sport));
       this.nextMove = this.now + 1300 + Math.random() * 900;
     }
     this.fighter.update(dt, this.now / 1000);

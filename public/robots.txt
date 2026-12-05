@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://typecheck.vercel.app/sitemap.xml
+Sitemap: https://typecheckin.vercel.app/sitemap.xml

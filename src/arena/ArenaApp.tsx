@@ -5,26 +5,39 @@ import { Lobby } from "./screens/Lobby";
 import { Searching } from "./screens/Searching";
 import { Versus } from "./screens/Versus";
 import { Fight, type ExitTo } from "./screens/Fight";
-import { practiceTicket, searchMatch, type MatchTicket } from "./net/matchmaking";
+import { isDuelCode, newDuelCode, practiceTicket, searchMatch, type MatchTicket } from "./net/matchmaking";
 import { arenaFor, type ArenaInfo, type BotTier } from "./game/rules";
 import { useArenaStore } from "./store/useArenaStore";
 
 /* ═══════════════════════════════════════════════════════════════════
-   Typecheck Arena — screen flow:
+   Typecheck Arena: screen flow
    home → lobby → searching (swords) → versus → fight (+ result card)
+   Modes: ranked (real player, else an arena CPU), practice (chosen CPU
+   tier), and friendly duels via a private invite link (?duel=CODE).
    ═══════════════════════════════════════════════════════════════════ */
 
-type Bout = { ticket: MatchTicket; ranked: boolean; venue: ArenaInfo; tier?: BotTier };
+type Bout = { ticket: MatchTicket; ranked: boolean; venue: ArenaInfo; tier?: BotTier; duel?: string };
 type Screen =
   | { id: "home" }
   | { id: "lobby" }
-  | { id: "search"; ranked: boolean; tier?: BotTier }
+  | { id: "search"; ranked: boolean; tier?: BotTier; duel?: string }
   | { id: "versus"; bout: Bout }
   | { id: "fight"; bout: Bout; key: number };
 
+function readInvite(): string | null {
+  try {
+    const c = new URLSearchParams(location.search).get("duel")?.trim().toUpperCase();
+    return isDuelCode(c) ? c : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ArenaApp() {
-  const [screen, setScreen] = useState<Screen>(() => ({ id: location.hash === "#lobby" ? "lobby" : "home" }));
+  const [invite, setInvite] = useState<string | null>(readInvite);
+  const [screen, setScreen] = useState<Screen>(() => ({ id: readInvite() || location.hash === "#lobby" ? "lobby" : "home" }));
   const [status, setStatus] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const skipRef = useRef<AbortController | null>(null);
   const [cpuAt, setCpuAt] = useState<number | null>(null);
@@ -58,7 +71,7 @@ export default function ArenaApp() {
   useEffect(() => {
     const want = screen.id === "home" ? "" : "#lobby";
     if (location.hash !== want && (screen.id === "home" || screen.id === "lobby")) {
-      history.pushState(null, "", want || location.pathname);
+      history.pushState(null, "", (want || location.pathname) + (want ? "" : location.search));
     }
   }, [screen.id]);
   useEffect(() => {
@@ -70,14 +83,15 @@ export default function ArenaApp() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const startSearch = useCallback((ranked: boolean, tier?: BotTier) => {
+  const startSearch = useCallback((ranked: boolean, tier?: BotTier, duel?: string) => {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     const skip = new AbortController();
     skipRef.current = skip;
     setCpuAt(null);
-    setScreen({ id: "search", ranked, tier });
+    setNotice(null);
+    setScreen({ id: "search", ranked, tier, duel });
     const st = useArenaStore.getState();
     const me = st.profile;
     if (!ranked && tier) {
@@ -89,7 +103,7 @@ export default function ArenaApp() {
       }, 1100);
       return;
     }
-    setStatus("Lacing up gloves…");
+    setStatus(duel ? "Opening a private ring…" : "Lacing up gloves…");
     searchMatch({
       me,
       stats: st.publicStats(),
@@ -97,6 +111,7 @@ export default function ArenaApp() {
       recentWpm: st.recentWpm(),
       signal: ac.signal,
       skip: skip.signal,
+      room: duel,
       onStatus: setStatus,
       onQueued: (at) => { if (!ac.signal.aborted) setCpuAt(at); },
     }).then(
@@ -105,9 +120,19 @@ export default function ArenaApp() {
         // Venue: the higher-ranked fighter's home arena.
         const theirs = ticket.opponent.stats?.trophies ?? 0;
         const venue = arenaFor(Math.max(st.career.trophies, theirs));
-        setScreen({ id: "versus", bout: { ticket, ranked: true, venue } });
+        // Friendly duels never move trophies.
+        setScreen({ id: "versus", bout: { ticket, ranked: !duel, venue, duel } });
       },
-      () => { /* aborted */ },
+      (e: unknown) => {
+        if (ac.signal.aborted) return;
+        const msg = (e as Error)?.message;
+        setNotice(
+          msg === "duel-timeout" ? "Your friend didn't show up within 5 minutes. Send the link again any time."
+            : msg === "duel-offline" ? "Friend duels need the arena server, and it couldn't be reached. Try again in a moment."
+              : "Something went wrong finding a match. Please try again.",
+        );
+        setScreen({ id: "lobby" });
+      },
     );
   }, []);
 
@@ -116,6 +141,22 @@ export default function ArenaApp() {
   const cancelSearch = useCallback(() => {
     abortRef.current?.abort();
     setScreen({ id: "lobby" });
+  }, []);
+
+  const challengeFriend = useCallback(() => startSearch(false, undefined, newDuelCode()), [startSearch]);
+
+  const acceptInvite = useCallback(() => {
+    if (!invite) return;
+    const code = invite;
+    setInvite(null);
+    // Drop ?duel= from the address bar so a reload doesn't re-join.
+    try { history.replaceState(null, "", location.pathname + "#lobby"); } catch { /* ignore */ }
+    startSearch(false, undefined, code);
+  }, [invite, startSearch]);
+
+  const dismissInvite = useCallback(() => {
+    setInvite(null);
+    try { history.replaceState(null, "", location.pathname + "#lobby"); } catch { /* ignore */ }
   }, []);
 
   const goFight = useCallback((skipTo?: number) => {
@@ -129,8 +170,9 @@ export default function ArenaApp() {
   const onExit = useCallback((to: ExitTo) => {
     setScreen((s) => {
       if (to === "again" && s.id === "fight") {
-        const { ranked, tier } = s.bout;
-        queueMicrotask(() => startSearch(ranked, tier));
+        const { ranked, tier, duel } = s.bout;
+        // A duel rematch reuses the same private code, so both friends meet again.
+        queueMicrotask(() => startSearch(ranked, tier, duel));
         return s;
       }
       return { id: to === "home" ? "home" : "lobby" };
@@ -150,16 +192,34 @@ export default function ArenaApp() {
           onBack={() => setScreen({ id: "home" })}
           onFind={() => startSearch(true)}
           onPractice={(tier) => startSearch(false, tier)}
+          onChallenge={challengeFriend}
+          invite={invite}
+          onAcceptInvite={acceptInvite}
+          onDismissInvite={dismissInvite}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
         />
       )}
-      {screen.id === "search" && <Searching ranked={screen.ranked} status={status} cpuAt={cpuAt} arenaName={arenaFor(career.trophies).name} onCancel={cancelSearch} onSkip={fightCpuNow} />}
+      {screen.id === "search" && (
+        <Searching
+          ranked={screen.ranked}
+          duel={screen.duel}
+          status={status}
+          cpuAt={cpuAt}
+          arenaName={arenaFor(career.trophies).name}
+          onCancel={cancelSearch}
+          onSkip={fightCpuNow}
+        />
+      )}
       {screen.id === "versus" && (
         <Versus
           me={profile}
           career={career}
           opponent={screen.bout.ticket.opponent}
           venue={screen.bout.venue}
+          sport={screen.bout.ticket.sport}
           ranked={screen.bout.ranked}
+          duel={!!screen.bout.duel}
           startsAt={screen.bout.ticket.startsAt}
           onDone={goFight}
         />
@@ -170,6 +230,7 @@ export default function ArenaApp() {
           match={screen.bout.ticket}
           me={profile}
           ranked={screen.bout.ranked}
+          duel={!!screen.bout.duel}
           venue={screen.bout.venue}
           onExit={onExit}
         />
@@ -177,4 +238,3 @@ export default function ArenaApp() {
     </div>
   );
 }
-

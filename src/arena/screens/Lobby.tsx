@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ArenaCanvas } from "../components/ArenaCanvas";
 import { ShowcaseScene } from "../render/scene";
-import { BOT_TIERS, INK_COLORS, STYLES, type BotTier } from "../game/rules";
+import { BOT_TIERS, INK_COLORS, SPORTS, STYLES, type BotTier } from "../game/rules";
+import { SportIcon } from "../components/ui";
 import { useArenaStore } from "../store/useArenaStore";
 import { ArenaBadge, ArenaProgress, CareerGrid, CreatorCredit, Logo, SoundMixer } from "../components/ui";
 import { warmCrowd } from "../lib/sfx";
@@ -9,8 +10,19 @@ import { Leaderboard } from "../components/Leaderboard";
 import { submitStats } from "../net/leaderboard";
 
 export function Lobby({
-  onBack, onFind, onPractice,
-}: { onBack: () => void; onFind: () => void; onPractice: (tier: BotTier) => void }) {
+  onBack, onFind, onPractice, onChallenge, invite, onAcceptInvite, onDismissInvite, notice, onDismissNotice,
+}: {
+  onBack: () => void;
+  onFind: () => void;
+  onPractice: (tier: BotTier) => void;
+  onChallenge: () => void;
+  /** Duel code when the player arrived through a friend's invite link. */
+  invite: string | null;
+  onAcceptInvite: () => void;
+  onDismissInvite: () => void;
+  notice: string | null;
+  onDismissNotice: () => void;
+}) {
   const profile = useArenaStore((s) => s.profile);
   const setProfile = useArenaStore((s) => s.setProfile);
   const career = useArenaStore((s) => s.career);
@@ -20,9 +32,10 @@ export function Lobby({
   const tier = BOT_TIERS.find((t) => t.id === tierId) ?? BOT_TIERS[1]!;
 
   // Created once; colour/style changes are pushed into it below.
-  const [scene] = useState(() => new ShowcaseScene({ color: profile.color, style: profile.style, width: 520, height: 640 }));
+  const [scene] = useState(() => new ShowcaseScene({ color: profile.color, style: profile.style, sport: profile.sport, width: 520, height: 640 }));
   useEffect(() => { scene.setColor(profile.color); }, [profile.color, scene]);
   useEffect(() => { scene.setStyle(profile.style); }, [profile.style, scene]);
+  useEffect(() => { scene.setSport(profile.sport); }, [profile.sport, scene]);
   // Pre-render the crowd audio while the player sets up (no sound plays yet).
   useEffect(() => {
     const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 400));
@@ -30,6 +43,8 @@ export function Lobby({
   }, []);
   // Keep your leaderboard entry (name, colour, record) in sync.
   useEffect(() => { submitStats(); }, [profile.name, profile.color, profile.style]);
+  // Arriving from an invite link: put the name field first in line.
+  useEffect(() => { if (invite) document.getElementById("fighter-name")?.focus(); }, [invite]);
 
   const nameOk = profile.name.trim().length >= 2;
   const showErr = touched && !nameOk;
@@ -49,6 +64,22 @@ export function Lobby({
         </div>
 
         <div className="mt-8 max-w-xl w-full a-stagger">
+          {invite && (
+            <div className="a-sticky p-4 mb-6 a-tilt-l" role="status">
+              <div className="a-display text-2xl">⚔ You've been challenged!</div>
+              <p className="text-lg">A friend sent you a private duel. Set your fighter below, then accept.</p>
+              <div className="mt-3 flex gap-3 flex-wrap">
+                <button type="button" className="a-btn a-btn-red" onClick={() => go(onAcceptInvite)}>Accept the duel</button>
+                <button type="button" className="a-btn a-btn-sm a-btn-ghost" onClick={onDismissInvite}>No thanks</button>
+              </div>
+            </div>
+          )}
+          {notice && (
+            <div className="a-card a-card-flat p-4 mb-6 flex items-start justify-between gap-3" role="alert" style={{ background: "#fff1f2" }}>
+              <p className="text-lg">{notice}</p>
+              <button type="button" className="a-chip !py-0.5" onClick={onDismissNotice} aria-label="Dismiss">✕</button>
+            </div>
+          )}
           <h1 className="a-display text-4xl md:text-5xl">Who's stepping <span className="a-hl">into the ring?</span></h1>
 
           <div className="mt-7">
@@ -90,6 +121,26 @@ export function Lobby({
           </div>
 
           <div className="mt-5">
+            <span className="a-label" id="sport-label">Sport</span>
+            <div role="radiogroup" aria-labelledby="sport-label" className="grid grid-cols-3 gap-3">
+              {SPORTS.map((sp) => (
+                <button
+                  key={sp.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={profile.sport === sp.id}
+                  className="a-chip text-left !p-3"
+                  onClick={() => setProfile({ sport: sp.id })}
+                >
+                  <div className="flex items-center gap-2"><SportIcon sport={sp.id} className="w-6 h-6 shrink-0" /><span className="a-display text-lg">{sp.label}</span></div>
+                  <div className="text-sm a-muted leading-tight mt-1">{sp.blurb}</div>
+                </button>
+              ))}
+            </div>
+            <p className="text-sm a-muted mt-1">Online, the venue follows whoever has been waiting longest. Damage rules are identical in every sport.</p>
+          </div>
+
+          <div className="mt-5">
             <span className="a-label" id="style-label">Fighting style</span>
             <div role="radiogroup" aria-labelledby="style-label" className="grid grid-cols-3 gap-3">
               {STYLES.map((s) => (
@@ -124,6 +175,9 @@ export function Lobby({
           <div className="mt-8 flex flex-col gap-5">
             <button type="button" className="a-btn a-btn-red a-btn-lg w-full" onClick={() => go(onFind)}>
               ⚔ Find an opponent
+            </button>
+            <button type="button" className="a-btn a-btn-blue w-full" onClick={() => go(onChallenge)}>
+              🤝 Challenge a friend <span className="text-sm opacity-90">(private link)</span>
             </button>
             <div className="a-card a-card-flat p-4">
               <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -188,7 +242,7 @@ export function Lobby({
             {profile.name.trim() || "???"}
           </div>
           <div className="a-muted text-lg">
-            {STYLES.find((s) => s.id === profile.style)?.label} · {career.wins}W–{career.losses}L
+            {SPORTS.find((s) => s.id === profile.sport)?.label} · {STYLES.find((s) => s.id === profile.style)?.label} · {career.wins}W–{career.losses}L
           </div>
           <div className="mt-2 flex justify-center"><ArenaBadge trophies={career.trophies} /></div>
           {profile.catchphrase.trim() && <div className="mt-1 text-lg italic">“{profile.catchphrase.trim()}”</div>}

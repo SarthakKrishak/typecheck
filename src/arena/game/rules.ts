@@ -13,6 +13,35 @@ export const SPECIAL_EVERY = 10;
 
 export type AttackKind = "jab" | "cross" | "hook" | "kick" | "uppercut" | "special";
 export type FightStyle = "boxer" | "kicker" | "brawler";
+
+/* ── Sports ──────────────────────────────────────────────────────────
+   Every sport uses the same damage rules (so mixed matchmaking is fair);
+   they differ in venue, gear, animations, shouts and sounds. */
+export type Sport = "boxing" | "kungfu" | "fencing";
+
+export const SPORTS: { id: Sport; label: string; venue: string; blurb: string }[] = [
+  { id: "boxing", label: "Boxing", venue: "the ring", blurb: "Gloves up. Jabs, hooks and uppercuts between the ropes." },
+  { id: "kungfu", label: "Kung Fu", venue: "the dojo", blurb: "Bare fists, palm strikes and flying kicks on the mat." },
+  { id: "fencing", label: "Fencing", venue: "the piste", blurb: "Steel and footwork: thrust, lunge and flèche for the touch." },
+];
+
+export const isSport = (v: unknown): v is Sport => v === "boxing" || v === "kungfu" || v === "fencing";
+
+/** Comic shouts per sport and move. */
+export const SPORT_SHOUTS: Record<Sport, Record<AttackKind, string[]>> = {
+  boxing: {
+    jab: ["POW!", "BIP!", "TAP!"], cross: ["BAM!", "WHAP!", "SMACK!"], hook: ["WHACK!", "THWACK!", "BOFF!"],
+    kick: ["THUD!", "WHUMP!", "KRAK!"], uppercut: ["KAPOW!", "SOCK!", "BLAM!"], special: ["KA-BOOM!", "SUPER!", "ULTRA!"],
+  },
+  kungfu: {
+    jab: ["HI-YA!", "HAI!", "TAK!"], cross: ["WA-TAH!", "HUAH!", "SHA!"], hook: ["KIAI!", "HO-WAH!", "HYAH!"],
+    kick: ["HWAA!", "KICK!", "THWAP!"], uppercut: ["HAAA!", "RISING!", "WHAM!"], special: ["DRAGON!", "TIGER!", "CRANE!"],
+  },
+  fencing: {
+    jab: ["TOUCHÉ!", "TIC!", "HIT!"], cross: ["TOUCHÉ!", "RIPOSTE!", "TING!"], hook: ["PARRY!", "CLANG!", "SWISH!"],
+    kick: ["LUNGE!", "TOUCHÉ!", "ZING!"], uppercut: ["PRISE!", "TOUCHÉ!", "SHING!"], special: ["FLÈCHE!", "EN GARDE!", "C'EST LA!"],
+  },
+};
 export type Side = "L" | "R";
 
 export type Attack = { kind: AttackKind; dmg: number; heavy: boolean };

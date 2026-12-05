@@ -231,6 +231,34 @@ export function sfxPunch(weight: PunchWeight = "light") {
   }
 }
 
+/** Fencing touch: blade tip contact + the electric scoring box tone. */
+export function sfxTouch(heavy = false) {
+  const r = ready("hits"); if (!r) return;
+  const { c, out } = r;
+  const t = c.currentTime + 0.003;
+  // Light steel "tink": a few inharmonic partials, very short.
+  for (const [ratio, amp, dec] of [[1, 0.22, 0.14], [2.71, 0.12, 0.09], [5.2, 0.06, 0.05]] as const) {
+    tone(c, out, t, { freq: vary(2600, 0.04) * ratio, peak: amp, attack: 0.0008, decay: dec });
+  }
+  burst(c, out, t, { color: "white", type: "highpass", freq: 5000, peak: 0.12, decay: 0.006 });
+  // Scoring box: a flat electronic tone, longer on a big hit.
+  const box = c.createOscillator();
+  box.type = "square";
+  box.frequency.value = 1180;
+  const lp = c.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = 2400;
+  const g = c.createGain();
+  const len = heavy ? 0.55 : 0.32;
+  g.gain.setValueAtTime(0.0001, t + 0.04);
+  g.gain.linearRampToValueAtTime(0.045, t + 0.05);
+  g.gain.setValueAtTime(0.045, t + 0.04 + len);
+  g.gain.linearRampToValueAtTime(0.0001, t + 0.06 + len);
+  box.connect(lp).connect(g).connect(out);
+  box.start(t + 0.04);
+  box.stop(t + 0.1 + len);
+}
+
 /** Air moving past a fast limb. */
 export function sfxWhoosh() {
   const r = ready("hits"); if (!r) return;

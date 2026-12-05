@@ -1,6 +1,6 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
 import { COMMON_WORDS } from "../../data/words";
-import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, type BotTier, type FightStyle } from "../game/rules";
+import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, isSport, type BotTier, type FightStyle, type Sport } from "../game/rules";
 import { houseFighters } from "./leaderboard";
 import { emptySnapshot, type Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
@@ -17,6 +17,18 @@ export const ARENA_PROTO_V = 1;
 const CONNECT_MS = 8000;
 /** How long a ranked search waits for a real player before a CPU steps in. */
 export const SEARCH_MS = 30000;
+/** How long a private duel waits for the invited friend. */
+export const DUEL_WAIT_MS = 5 * 60 * 1000;
+
+/** A short, unambiguous invite code (no 0/O/1/I). */
+export function newDuelCode(): string {
+  const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => abc[b % abc.length]).join("");
+}
+
+export const isDuelCode = (c: unknown): c is string => typeof c === "string" && /^[A-Z0-9]{4,8}$/.test(c);
 /** Versus card + 3-2-1 countdown before the bell. */
 export const PRE_FIGHT_MS = 7500;
 
@@ -45,6 +57,8 @@ export interface FightLink {
 
 export type MatchTicket = {
   opponent: Opponent;
+  /** The venue for this bout (an online bout uses the longest waiter's pick). */
+  sport: Sport;
   words: string[];
   /** performance.now() timestamp when the bell rings. */
   startsAt: number;
@@ -114,7 +128,7 @@ export function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
 
 type ServerMsg =
   | { t: "mm.queued" }
-  | { t: "mm.matched"; opponent: { name: string; color: string; style: FightStyle; catchphrase: string; stats: PublicStats }; words: string[]; startsIn: number }
+  | { t: "mm.matched"; opponent: { name: string; color: string; style: FightStyle; catchphrase: string; stats: PublicStats }; words: string[]; sport?: string; startsIn: number }
   | { t: "f.opp"; s: Snapshot }
   | { t: "f.over"; winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" }
   | { t: "reject"; reason: string };
@@ -163,17 +177,22 @@ export async function searchMatch(opts: {
   onStatus: (s: string) => void;
   /** Called once queued, with the performance.now() time a CPU will step in. */
   onQueued?: (cpuAt: number) => void;
+  /** Private duel code: only a friend with the same code is matched, never a CPU. */
+  room?: string;
 }): Promise<MatchTicket> {
   const { signal } = opts;
+  const duel = isDuelCode(opts.room) ? opts.room : "";
   const words = fightWords();
   const botTicket = (): MatchTicket => ({
     opponent: makeArenaBot(opts.me, opts.stats.trophies),
+    sport: opts.me.sport,
     words,
     startsAt: performance.now() + PRE_FIGHT_MS,
     link: null,
   });
 
   const url = getRaceWsUrl();
+  if (!url && duel) throw new Error("duel-offline");
   if (!url) {
     opts.onStatus("Scouting the gym for challengers…");
     await sleep(1500 + Math.random() * 1000, signal);
@@ -186,6 +205,7 @@ export async function searchMatch(opts: {
     ws = await connect(url);
   } catch {
     if (signal.aborted) throw new DOMException("aborted", "AbortError");
+    if (duel) throw new Error("duel-offline");
     opts.onStatus("Arena server is napping — finding a sparring partner…");
     await sleep(900, signal);
     return botTicket();
@@ -202,8 +222,14 @@ export async function searchMatch(opts: {
       opts.onStatus(msg);
       resolve(botTicket());
     });
-    const giveUp = window.setTimeout(() => toCpu("No challengers right now — a CPU steps into the ring!"), SEARCH_MS);
-    opts.onQueued?.(performance.now() + SEARCH_MS);
+    const giveUp = duel
+      ? window.setTimeout(() => finish(() => {
+        send({ t: "mm.cancel" });
+        try { ws.close(); } catch { /* noop */ }
+        reject(new Error("duel-timeout"));
+      }), DUEL_WAIT_MS)
+      : window.setTimeout(() => toCpu("No challengers right now — a CPU steps into the ring!"), SEARCH_MS);
+    if (!duel) opts.onQueued?.(performance.now() + SEARCH_MS);
     if (opts.skip?.aborted) toCpu("A CPU steps into the ring!");
     else opts.skip?.addEventListener("abort", () => toCpu("A CPU steps into the ring!"), { once: true });
 
@@ -227,9 +253,12 @@ export async function searchMatch(opts: {
       let m: ServerMsg;
       try { m = JSON.parse(String(e.data)); } catch { return; }
       if (!m || typeof m.t !== "string") return;
-      if (m.t === "mm.queued") opts.onStatus("In the queue — waiting for a challenger…");
+      if (m.t === "mm.queued") opts.onStatus(duel ? "Waiting for your friend to accept…" : "In the queue — waiting for a challenger…");
       else if (m.t === "reject") {
-        finish(() => { try { ws.close(); } catch { /* noop */ } resolve(botTicket()); });
+        finish(() => {
+          try { ws.close(); } catch { /* noop */ }
+          if (duel) reject(new Error("duel-offline")); else resolve(botTicket());
+        });
       } else if (m.t === "mm.matched") {
         const o = m.opponent ?? ({} as never);
         const st = (o.stats ?? {}) as Partial<PublicStats>;
@@ -244,7 +273,8 @@ export async function searchMatch(opts: {
         };
         const w = Array.isArray(m.words) ? m.words.filter((x): x is string => typeof x === "string" && /^[a-z]{1,20}$/.test(x)) : [];
         const startsIn = typeof m.startsIn === "number" ? Math.max(3000, Math.min(15000, m.startsIn)) : PRE_FIGHT_MS;
-        finish(() => resolve({ opponent: opp, words: w.length >= 50 ? w : words, startsAt: performance.now() + startsIn, link }));
+        const sport: Sport = isSport(m.sport) ? m.sport : "boxing";
+        finish(() => resolve({ opponent: opp, sport, words: w.length >= 50 ? w : words, startsAt: performance.now() + startsIn, link }));
       } else if (m.t === "f.opp") {
         const s = sanitizeSnapshot(m.s);
         if (s) link.onOpp?.(s);
@@ -255,7 +285,7 @@ export async function searchMatch(opts: {
       }
     };
     ws.onclose = () => {
-      if (!done) finish(() => resolve(botTicket()));
+      if (!done) finish(() => (duel ? reject(new Error("duel-offline")) : resolve(botTicket())));
       else link.onDrop?.();
     };
 
@@ -266,6 +296,8 @@ export async function searchMatch(opts: {
       profile: { name: opts.me.name, color: opts.me.color, style: opts.me.style, catchphrase: opts.me.catchphrase },
       stats: opts.stats,
       words,
+      sport: opts.me.sport,
+      ...(duel ? { room: duel } : {}),
     });
   });
 }
@@ -274,6 +306,7 @@ export async function searchMatch(opts: {
 export function practiceTicket(me: FighterProfile, tier: BotTier): MatchTicket {
   return {
     opponent: makeBot(me, { tier }),
+    sport: me.sport,
     words: fightWords(),
     startsAt: performance.now() + PRE_FIGHT_MS,
     link: null,

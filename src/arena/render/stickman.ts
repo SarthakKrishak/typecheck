@@ -1,5 +1,5 @@
 import { circle, line, INK, PAPER, type Pen } from "./sketch";
-import type { AttackKind, FightStyle } from "../game/rules";
+import type { AttackKind, FightStyle, Sport } from "../game/rules";
 
 /* ═══════════════════════════════════════════════════════════════════
    Stickman — a 2D skeleton driven by joint angles.
@@ -96,9 +96,56 @@ export const CLIPS: Record<string, Clip> = {
   shadow1: { frames: [f(POSES.windup, 70), f(POSES.jab, 90), f(POSES.guard, 90), f(POSES.crossWind, 70), f(POSES.cross, 90), f(POSES.cross, 80)] },
 };
 
-export function attackClip(kind: AttackKind): Clip {
-  return CLIPS[kind] ?? CLIPS.jab!;
+/* ── Kung Fu: low stance, open front palm, high kicks ───────────── */
+const KF = {
+  guard: P({ lean: 0.08, fa: 1.15, fe: 0.95, ra: 0.2, re: 2.6, fl: 0.6, fk: -0.7, rl: -0.6, rk: -0.6 }),
+  guardLow: P({ lean: 0.1, fa: 1.2, fe: 0.85, ra: 0.25, re: 2.55, fl: 0.66, fk: -0.85, rl: -0.66, rk: -0.75 }),
+  palm: P({ lean: 0.22, x: 15, fa: 1.6, fe: -0.1, ra: -0.1, re: 2.6, fl: 0.62, fk: -0.45, rl: -0.62, rk: -0.2 }),
+  highKick: P({ lean: -0.45, x: 10, fl: 2.25, fk: 0, rl: -0.05, rk: 0, fa: 1.0, fe: 1.4, ra: -0.6, re: 1.6, head: -0.1 }),
+};
+
+/* ── Fencing: en garde, thrust, lunge, parry, flèche ────────────── */
+const FN = {
+  guard: P({ lean: 0.04, head: 0, fa: 1.2, fe: 0.3, ra: -1.9, re: -0.9, fl: 0.6, fk: -0.5, rl: -0.6, rk: -0.35 }),
+  guardLow: P({ lean: 0.06, fa: 1.22, fe: 0.28, ra: -1.9, re: -0.85, fl: 0.68, fk: -0.7, rl: -0.66, rk: -0.55 }),
+  advance: P({ x: 8, lean: 0.06, fa: 1.25, fe: 0.25, ra: -1.9, re: -0.9, fl: 0.75, fk: -0.4, rl: -0.5, rk: -0.5 }),
+  thrust: P({ x: 24, lean: 0.14, fa: 1.57, fe: -0.02, ra: -1.8, re: -1.0, fl: 0.8, fk: -0.6, rl: -0.75, rk: -0.1 }),
+  lunge: P({ x: 42, lean: 0.24, head: 0.05, fa: 1.57, fe: -0.02, ra: -1.25, re: 0.15, fl: 1.1, fk: -1.05, rl: -1.0, rk: 0 }),
+  parry: P({ x: -4, lean: -0.05, fa: 1.0, fe: 1.1, ra: -1.9, re: -0.9 }),
+  flecheRun: P({ x: 52, air: 14, lean: 0.5, fa: 1.57, fe: -0.02, ra: -1.0, re: 0.4, fl: 0.9, fk: -0.4, rl: -0.4, rk: -1.3 }),
+  flecheHit: P({ x: 80, air: 4, lean: 0.4, fa: 1.57, fe: -0.02, ra: -1.2, re: 0.3, fl: -0.3, fk: -0.9, rl: 0.6, rk: -0.3 }),
+};
+
+/** Moves that look different per sport (anything missing falls back to boxing). */
+const SPORT_CLIPS: Record<Sport, Partial<Record<AttackKind, Clip>>> = {
+  boxing: {},
+  kungfu: {
+    jab: { frames: [f(POSES.windup, 60), f(KF.palm, 80), f(KF.palm, 80)], impactAt: 140 },
+    cross: { frames: [f(POSES.crossWind, 70), f(KF.palm, 90), f(KF.palm, 90)], impactAt: 160 },
+    kick: { frames: [f(POSES.kickChamber, 100), f(KF.highKick, 110), f(KF.highKick, 110), f(POSES.kickChamber, 110)], impactAt: 210 },
+  },
+  fencing: {
+    jab: { frames: [f(FN.advance, 70), f(FN.thrust, 80), f(FN.thrust, 90)], impactAt: 150 },
+    cross: { frames: [f(FN.parry, 80), f(FN.thrust, 90), f(FN.thrust, 90)], impactAt: 170 },
+    hook: { frames: [f(FN.parry, 90), f(FN.lunge, 110), f(FN.lunge, 100), f(FN.advance, 120)], impactAt: 200 },
+    kick: { frames: [f(FN.advance, 90), f(FN.lunge, 120), f(FN.lunge, 110), f(FN.advance, 130)], impactAt: 210 },
+    uppercut: { frames: [f(FN.parry, 100), f(FN.lunge, 110), f(FN.lunge, 120), f(FN.advance, 120)], impactAt: 210 },
+    special: {
+      frames: [f(FN.advance, 140, "inout"), f(FN.flecheRun, 180), f(FN.flecheHit, 150), f(FN.flecheHit, 120), f(FN.advance, 260, "inout")],
+      impactAt: 330,
+    },
+  },
+};
+
+export function attackClip(kind: AttackKind, sport: Sport = "boxing"): Clip {
+  return SPORT_CLIPS[sport][kind] ?? CLIPS[kind] ?? CLIPS.jab!;
 }
+
+const GUARDS: Record<Sport, { guard: Pose; guardLow: Pose }> = {
+  boxing: { guard: POSES.guard, guardLow: POSES.guardLow },
+  kungfu: { guard: KF.guard, guardLow: KF.guardLow },
+  fencing: { guard: FN.guard, guardLow: FN.guardLow },
+};
 
 /* ── Skeleton solve ─────────────────────────────────────────────── */
 
@@ -156,6 +203,8 @@ export class Fighter {
   scale: number;
   color: string;
   style: FightStyle = "brawler";
+  /** Changes gear (gloves / fists / épée), stance and moves. */
+  sport: Sport = "boxing";
   pose: Pose = { ...GUARD };
   expression: Expression = "normal";
   seed: number;
@@ -224,7 +273,8 @@ export class Fighter {
 
   private idlePose(t: number): Pose {
     const k = (Math.sin((t + this.phase) * Math.PI * 2 * 1.5) + 1) / 2;
-    const p = lerpPose(POSES.guard, POSES.guardLow, k);
+    const g = GUARDS[this.sport];
+    const p = lerpPose(g.guard, g.guardLow, k);
     p.x += Math.sin((t + this.phase) * Math.PI * 2 * 0.45) * 3;
     return p;
   }
@@ -312,22 +362,66 @@ export class Fighter {
     this.foot(local, s.rf, s.rot, back);
     line(local, s.sh.x, s.sh.y, s.re.x, s.re.y, sd + 4, { width: 3, color: back });
     line(local, s.re.x, s.re.y, s.rh.x, s.rh.y, sd + 5, { width: 3, color: back });
-    this.glove(local, s.re, s.rh, shade(this.color, -0.28), back, sd + 6);
+    this.hand(local, s.re, s.rh, shade(this.color, -0.28), back, sd + 6, false);
     // Torso
     line(local, s.hip.x, s.hip.y, s.neck.x, s.neck.y, sd + 7, { width: 3.6 });
     // Front leg
     line(local, s.hip.x, s.hip.y, s.fk.x, s.fk.y, sd + 9, { width: 3.4 });
     line(local, s.fk.x, s.fk.y, s.ff.x, s.ff.y, sd + 10, { width: 3.4 });
     this.foot(local, s.ff, s.rot, INK);
-    this.trunks(local, s, sd + 8);
+    if (this.sport === "kungfu") this.belt(local, s, sd + 8);
+    else this.trunks(local, s, sd + 8, this.sport === "fencing" ? "#f4f1ea" : this.color);
     // Head
     circle(local, s.head.x, s.head.y, HR, sd + 12, { fill: PAPER, width: 3 });
     this.face(local, s, t, sd);
     // Front arm (in front of everything)
     line(local, s.sh.x, s.sh.y, s.fe.x, s.fe.y, sd + 14, { width: 3.4 });
     line(local, s.fe.x, s.fe.y, s.fh.x, s.fh.y, sd + 15, { width: 3.4 });
-    this.glove(local, s.fe, s.fh, this.color, INK, sd + 16);
+    this.hand(local, s.fe, s.fh, this.color, INK, sd + 16, true);
     ctx.restore();
+  }
+
+  /** Gear in each hand: boxing gloves, bare fists, or an épée in the lead hand. */
+  private hand(p: Pen, elbow: Pt, hand: Pt, color: string, ink: string, seed: number, lead: boolean) {
+    if (this.sport === "boxing") { this.glove(p, elbow, hand, color, ink, seed); return; }
+    if (this.sport === "fencing" && lead) { this.sword(p, elbow, hand, seed); return; }
+    circle(p, hand.x, hand.y, 4.2, seed, { fill: PAPER, width: 2.2, color: ink, passes: 1 });
+  }
+
+  /** Épée: grip, bell guard and a long thin blade along the forearm. */
+  private sword(p: Pen, elbow: Pt, hand: Pt, seed: number) {
+    const { ctx } = p;
+    const len = Math.hypot(hand.x - elbow.x, hand.y - elbow.y) || 1;
+    const dx = (hand.x - elbow.x) / len, dy = (hand.y - elbow.y) / len;
+    const tip = { x: hand.x + dx * 50, y: hand.y + dy * 50 };
+    ctx.lineCap = "round";
+    ctx.strokeStyle = INK; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(hand.x + dx * 3, hand.y + dy * 3); ctx.lineTo(tip.x, tip.y); ctx.stroke();
+    ctx.strokeStyle = "#cfd6dd"; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(hand.x + dx * 4, hand.y + dy * 4); ctx.lineTo(tip.x - dx, tip.y - dy); ctx.stroke();
+    // Bell guard (seen edge-on) and pommel
+    ctx.save();
+    ctx.translate(hand.x + dx * 3, hand.y + dy * 3);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.fillStyle = "#e5e7eb";
+    ctx.beginPath(); ctx.ellipse(0, 0, 2.2, 6.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = INK; ctx.lineWidth = 1.6; ctx.stroke();
+    ctx.restore();
+    circle(p, hand.x, hand.y, 3.6, seed, { fill: PAPER, width: 2, passes: 1 });
+    line(p, hand.x - dx * 6, hand.y - dy * 6, hand.x, hand.y, seed + 1, { width: 2.6, passes: 1, rough: 0.3 });
+  }
+
+  /** Kung fu: a black belt knotted at the waist with two tails. */
+  private belt(p: Pen, s: Skeleton, seed: number) {
+    const up = { x: s.neck.x - s.hip.x, y: s.neck.y - s.hip.y };
+    const l = Math.hypot(up.x, up.y) || 1;
+    const ux = up.x / l, uy = up.y / l, nx = -uy, ny = ux;
+    const w = { x: s.hip.x + ux * 7, y: s.hip.y + uy * 7 };
+    line(p, w.x + nx * 7, w.y + ny * 7, w.x - nx * 7, w.y - ny * 7, seed, { width: 4.2, passes: 1, rough: 0.3 });
+    const k = { x: w.x + nx * 3, y: w.y + ny * 3 };
+    const sway = Math.sin(this.pose.lean * 6) * 2;
+    line(p, k.x, k.y, k.x + 3 + sway, k.y + 10, seed + 1, { width: 2.6, passes: 1, rough: 0.4 });
+    line(p, k.x, k.y, k.x - 2 + sway, k.y + 11, seed + 2, { width: 2.6, passes: 1, rough: 0.4 });
   }
 
   /** Boxing glove: padded mitt along the forearm, thumb, white cuff. */
@@ -362,7 +456,7 @@ export class Fighter {
   }
 
   /** Boxer shorts: waistband + legs over the top of both thighs. */
-  private trunks(p: Pen, s: Skeleton, seed: number) {
+  private trunks(p: Pen, s: Skeleton, seed: number, fill: string) {
     const { ctx } = p;
     const up = { x: s.neck.x - s.hip.x, y: s.neck.y - s.hip.y };
     const len = Math.hypot(up.x, up.y) || 1;
@@ -378,7 +472,7 @@ export class Fighter {
       { x: s.hip.x, y: s.hip.y + 3 },
       { x: fk.x - 4, y: fk.y }, { x: fk.x + 4, y: fk.y },
     ];
-    ctx.fillStyle = this.color;
+    ctx.fillStyle = fill;
     ctx.beginPath();
     ctx.moveTo(pts[0]!.x, pts[0]!.y);
     for (const q of [pts[6]!, pts[5]!, pts[4]!, pts[3]!, pts[2]!, pts[1]!]) ctx.lineTo(q.x, q.y);
@@ -386,8 +480,8 @@ export class Fighter {
     ctx.fill();
     ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.lineJoin = "round";
     ctx.stroke();
-    // White waistband stripe
-    line(p, pts[0]!.x - ux * 1.5, pts[0]!.y - uy * 1.5, pts[1]!.x - ux * 1.5, pts[1]!.y - uy * 1.5, seed, { width: 2.6, color: "#f4f1ea", passes: 1, rough: 0.3 });
+    // Waistband: white on coloured trunks, the fighter's colour on white fencing breeches
+    line(p, pts[0]!.x - ux * 1.5, pts[0]!.y - uy * 1.5, pts[1]!.x - ux * 1.5, pts[1]!.y - uy * 1.5, seed, { width: 2.6, color: fill === this.color ? "#f4f1ea" : this.color, passes: 1, rough: 0.3 });
   }
 
   /** Boot: a small inked shoe pointing forward. */
@@ -419,6 +513,29 @@ export class Fighter {
     line(p, -10.5, -4, 10.5, -5, sd + 20, { width: 4, color: this.color, passes: 1, rough: 0.5 });
     line(p, -10, -4, -24, -1 + wave, sd + 21, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
     line(p, -10, -3, -21, 6 - wave, sd + 22, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
+    if (this.sport === "fencing") {
+      // Fencing mask: dark mesh over the face, white bib under the chin.
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(0, -9.5);
+      ctx.arc(0, 0, 10.6, -1.25, 1.25);
+      ctx.closePath();
+      ctx.fillStyle = "#34343a";
+      ctx.fill();
+      ctx.clip();
+      ctx.strokeStyle = "rgba(255,255,255,0.3)";
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      for (let i = -9; i <= 9; i += 3) { ctx.moveTo(0, i); ctx.lineTo(11, i); }
+      for (let j = 2; j <= 11; j += 3) { ctx.moveTo(j, -10); ctx.lineTo(j, 10); }
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = "#f4f1ea";
+      ctx.beginPath(); ctx.moveTo(2, 9); ctx.lineTo(10, 7); ctx.lineTo(8.5, 14); ctx.lineTo(1, 13); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.restore();
+      return;
+    }
     const e = this.expression;
     if (e === "ko") {
       line(p, 2, -1, 7, 4, sd + 23, { width: 1.8, passes: 1 });

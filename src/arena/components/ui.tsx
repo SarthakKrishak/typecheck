@@ -124,6 +124,35 @@ export function FistIcon({ className }: { className?: string }) {
   );
 }
 
+/** Boxing glove / kung fu belt / fencing épée. */
+export function SportIcon({ sport, className }: { sport: "boxing" | "kungfu" | "fencing"; className?: string }) {
+  if (sport === "boxing") {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden>
+        <path {...ink} fill="#e63946" d="M12 20 C12 10 22 6 30 8 C38 10 40 18 38 26 L36 32 L16 32 Z" />
+        <path {...ink} fill="#f4f1ea" d="M16 32 H36 V40 H16 Z" />
+        <path {...ink} d="M12 20 C8 20 7 26 11 28 L16 28" />
+      </svg>
+    );
+  }
+  if (sport === "kungfu") {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden>
+        <path {...ink} fill="#1b1b1f" d="M6 20 H42 V27 H6 Z" />
+        <path {...ink} fill="#1b1b1f" d="M22 27 L16 42 L21 42 L25 30 M26 27 L30 42 L34 41 L28 27" />
+        <path {...ink} d="M20 18 C20 14 28 14 28 18" stroke="#e63946" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 48 48" className={className} aria-hidden>
+      <path {...ink} d="M10 40 L40 8" stroke="#64748b" />
+      <path {...ink} fill="#e5e7eb" d="M12 31 C9 34 14 39 17 36 Z" />
+      <path {...ink} d="M6 44 L11 39" strokeWidth={3.4} />
+    </svg>
+  );
+}
+
 export function BoltIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 48 48" className={className} aria-hidden>

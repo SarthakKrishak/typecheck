@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ArenaCanvas } from "../components/ArenaCanvas";
 import { ShowcaseScene } from "../render/scene";
-import { arenaFor, ROUND_SECONDS, STYLES, type ArenaInfo } from "../game/rules";
+import { arenaFor, ROUND_SECONDS, SPORTS, STYLES, type ArenaInfo, type Sport } from "../game/rules";
 import type { Opponent } from "../net/matchmaking";
 import type { Career, FighterProfile } from "../store/useArenaStore";
 import { SoundMixer, TrophyIcon } from "../components/ui";
@@ -12,12 +12,12 @@ export const COUNTDOWN_MS = 3600;
 const styleLabel = (s: FighterProfile["style"]) => STYLES.find((x) => x.id === s)?.label ?? s;
 
 function Poster({
-  name, color, style, catchphrase, facing, side, corner, badge, record,
+  name, color, style, sport, catchphrase, facing, side, corner, badge, record,
 }: {
-  name: string; color: string; style: FighterProfile["style"]; catchphrase: string;
+  name: string; color: string; style: FighterProfile["style"]; sport: Sport; catchphrase: string;
   facing: 1 | -1; side: "l" | "r"; corner: string; badge: ReactNode; record: ReactNode;
 }) {
-  const [scene] = useState(() => new ShowcaseScene({ color, facing, style, width: 360, height: 400 }));
+  const [scene] = useState(() => new ShowcaseScene({ color, facing, style, sport, width: 360, height: 400 }));
   return (
     <article className={`a-card w-full max-w-[340px] overflow-hidden ${side === "l" ? "a-slide-l a-tilt-l" : "a-slide-r a-tilt-r"}`}>
       {/* Corner banner */}
@@ -67,11 +67,12 @@ function TapeRow({ label, left, right, l, r, compare = true }: {
 }
 
 export function Versus({
-  me, career, opponent, venue, ranked, startsAt, onDone,
+  me, career, opponent, venue, sport, ranked, duel = false, startsAt, onDone,
 }: {
-  me: FighterProfile; career: Career; opponent: Opponent; venue: ArenaInfo; ranked: boolean;
-  startsAt: number; onDone: (skipTo?: number) => void;
+  me: FighterProfile; career: Career; opponent: Opponent; venue: ArenaInfo; sport: Sport; ranked: boolean;
+  duel?: boolean; startsAt: number; onDone: (skipTo?: number) => void;
 }) {
+  const sportInfo = SPORTS.find((x) => x.id === sport) ?? SPORTS[0]!;
   const [now, setNow] = useState(() => performance.now());
   const [t0] = useState(() => performance.now());
   const endAt = startsAt - COUNTDOWN_MS;
@@ -112,15 +113,15 @@ export function Versus({
       <div className="absolute top-4 right-4 z-20"><SoundMixer /></div>
 
       <div className="text-center a-enter">
-        <div className="a-badge">{ranked ? "RANKED BOUT" : "PRACTICE BOUT"} · {ROUND_SECONDS}s round</div>
+        <div className="a-badge">{duel ? "FRIENDLY DUEL" : ranked ? "RANKED BOUT" : "PRACTICE BOUT"} · {sportInfo.label} · {ROUND_SECONDS}s round</div>
         <h1 className="a-display text-3xl md:text-4xl mt-2">
-          Tonight at the <span className="a-hl">{venue.name}</span>
+          {sportInfo.label} tonight at the <span className="a-hl">{venue.name}</span>
         </h1>
       </div>
 
       <div className="mt-6 w-full max-w-6xl grid lg:grid-cols-[1fr_minmax(300px,380px)_1fr] items-start gap-6 lg:gap-8 justify-items-center">
         <Poster
-          name={me.name} color={me.color} style={me.style} catchphrase={me.catchphrase}
+          name={me.name} color={me.color} style={me.style} sport={sport} catchphrase={me.catchphrase}
           facing={1} side="l" corner="YOUR CORNER"
           badge={<span className="a-badge"><TrophyIcon className="w-4 h-4" />{career.trophies}</span>}
           record={<>{career.wins}W–{career.losses}L</>}
@@ -153,8 +154,8 @@ export function Versus({
         </section>
 
         <Poster
-          name={opponent.name} color={opponent.color} style={opponent.style} catchphrase={opponent.catchphrase}
-          facing={-1} side="r" corner={opponent.isBot ? "CPU CORNER" : "CHALLENGER"}
+          name={opponent.name} color={opponent.color} style={opponent.style} sport={sport} catchphrase={opponent.catchphrase}
+          facing={-1} side="r" corner={opponent.isBot ? "CPU CORNER" : duel ? "YOUR FRIEND" : "CHALLENGER"}
           badge={bot
             ? <span className="a-badge" style={{ background: "#e0e7ff" }}>🤖 CPU · {opponent.cpuArena ?? opponent.tier?.label}</span>
             : <span className="a-badge"><TrophyIcon className="w-4 h-4" />{o?.trophies ?? 0}</span>}

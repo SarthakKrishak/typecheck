@@ -230,10 +230,14 @@ html[data-app="arena"] body {
 .a-ch.ok { color: var(--green); }
 .a-ch.bad { color: var(--red); background: rgba(230, 57, 70, 0.14); border-radius: 3px; }
 .a-ch.extra { color: var(--red); opacity: 0.7; }
-.a-ch.caret { box-shadow: inset 0 -3px 0 var(--red); animation: a-caret 1s steps(2) infinite; }
-.a-ch.caret-end::after { content: ""; display: inline-block; width: 3px; height: 1em; background: var(--red); vertical-align: -0.12em; margin-left: 1px; animation: a-caret 1s steps(2) infinite; }
-@keyframes a-caret { 50% { box-shadow: none; opacity: 0.35; } }
-.a-hidden-input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; left: 0; top: 0; }
+/* Cursor. Class names are a-cur* on purpose: the classic app owns a global `.caret`
+   (position:absolute; width:2px) that would collapse the letter under the cursor. */
+.a-ch.a-cur { box-shadow: inset 3px 0 0 var(--red); animation: a-cur-blink 1.05s steps(1) infinite; }
+.a-ch.a-cur-end { display: inline-block; width: 3px; height: 0.95em; margin-left: 2px; vertical-align: -0.1em; background: var(--red); border-radius: 2px; animation: a-cur-fade 1.05s steps(1) infinite; }
+@keyframes a-cur-blink { 50% { box-shadow: inset 3px 0 0 transparent; } }
+@keyframes a-cur-fade { 50% { opacity: 0; } }
+/* 16px stops iOS Safari from zooming the page when the input gains focus. */
+.a-hidden-input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; left: 0; top: 0; font-size: 16px; }
 
 /* ── Overlays ─────────────────────────────────────────────── */
 .a-countdown {

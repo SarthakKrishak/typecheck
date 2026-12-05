@@ -333,12 +333,12 @@ const WordStrip = memo(function WordStrip({ words, idx, typed, results, waiting 
         const t = typed[c];
         const expected = w[c];
         let cls = "a-ch";
-        if (t == null) cls += c === typed.length ? " caret" : "";
+        if (t == null) cls += c === typed.length ? " a-cur" : "";
         else if (expected == null) cls += " extra";
         else cls += t === expected ? " ok" : " bad";
         chars.push(<span key={c} className={cls}>{expected ?? t}</span>);
       }
-      if (typed.length >= w.length) chars.push(<span key="end" className="a-ch caret-end" />);
+      if (typed.length >= w.length) chars.push(<span key="end" className="a-ch a-cur-end" aria-hidden />);
       items.push(<span key={i} className="a-word current" aria-current="true">{chars}</span>);
     } else {
       items.push(<span key={i} className="a-word">{w}</span>);

@@ -1,0 +1,121 @@
+/* ═══════════════════════════════════════════════════════════════════
+   Arena rules — the single source of truth for how typing becomes
+   fighting. The race server mirrors MAX_HP / ROUND_SECONDS / damage caps.
+   ═══════════════════════════════════════════════════════════════════ */
+
+export const MAX_HP = 100;
+export const ROUND_SECONDS = 99;
+/** HP lost when you submit a misspelled word (you trip over your own feet). */
+export const MISS_SELF_DAMAGE = 3;
+/** Words in a combo before blows turn heavy / a special move fires. */
+export const HEAVY_AT = 5;
+export const SPECIAL_EVERY = 10;
+
+export type AttackKind = "jab" | "cross" | "hook" | "kick" | "uppercut" | "special";
+export type FightStyle = "boxer" | "kicker" | "brawler";
+export type Side = "L" | "R";
+
+export type Attack = { kind: AttackKind; dmg: number; heavy: boolean };
+
+/**
+ * Damage for one cleanly typed word.
+ * `combo` is the streak count INCLUDING this word (1 = first clean word).
+ */
+export function wordAttack(word: string, combo: number, style: FightStyle, n: number): Attack {
+  const len = Math.min(12, word.length);
+  const base = 1 + 0.35 * len;
+  if (combo > 0 && combo % SPECIAL_EVERY === 0) {
+    return { kind: "special", dmg: round1(base * 2.5), heavy: true };
+  }
+  if (combo >= HEAVY_AT) {
+    const heavyMoves: Record<FightStyle, AttackKind[]> = {
+      boxer: ["uppercut", "hook", "uppercut"],
+      kicker: ["kick", "kick", "uppercut"],
+      brawler: ["kick", "uppercut", "hook"],
+    };
+    const list = heavyMoves[style];
+    return { kind: list[n % list.length]!, dmg: round1(base * 1.5), heavy: true };
+  }
+  const lightMoves: Record<FightStyle, AttackKind[]> = {
+    boxer: ["jab", "cross", "jab", "hook"],
+    kicker: ["jab", "kick", "cross"],
+    brawler: ["jab", "cross", "hook", "kick"],
+  };
+  const list = lightMoves[style];
+  return { kind: list[n % list.length]!, dmg: round1(base), heavy: false };
+}
+
+export const round1 = (n: number) => Math.round(n * 10) / 10;
+
+export const ATTACK_SHOUTS: Record<AttackKind, string[]> = {
+  jab: ["POW!", "BIP!", "TAP!"],
+  cross: ["BAM!", "WHAP!", "SMACK!"],
+  hook: ["WHACK!", "THWACK!", "BOFF!"],
+  kick: ["THUD!", "WHUMP!", "KRAK!"],
+  uppercut: ["KAPOW!", "SOCK!", "BLAM!"],
+  special: ["KA-BOOM!", "SUPER!", "ULTRA!"],
+};
+
+/* ── Arenas (ranked ladder) ─────────────────────────────────────── */
+
+export type ArenaInfo = { id: number; name: string; min: number; blurb: string; accent: string };
+
+export const ARENAS: ArenaInfo[] = [
+  { id: 0, name: "Backyard Brawl", min: 0, blurb: "Plastic chairs, garden hose ropes. Every legend starts here.", accent: "#8a6d3b" },
+  { id: 1, name: "Garage Gym", min: 150, blurb: "Oil stains and a borrowed punching bag.", accent: "#4b5563" },
+  { id: 2, name: "Street Corner", min: 400, blurb: "A chalk ring and a crowd that heckles typos.", accent: "#0f766e" },
+  { id: 3, name: "Ink Dojo", min: 750, blurb: "Silent masters. Brush-stroke precision.", accent: "#7c2d12" },
+  { id: 4, name: "Steel Cage", min: 1200, blurb: "No escape. Only clean keystrokes.", accent: "#334155" },
+  { id: 5, name: "Paper Colosseum", min: 1800, blurb: "Ten thousand doodles roaring your name.", accent: "#b45309" },
+  { id: 6, name: "Hall of Legends", min: 2600, blurb: "Where the fastest fingers are carved in graphite.", accent: "#a21caf" },
+];
+
+export function arenaFor(trophies: number): ArenaInfo {
+  let a = ARENAS[0]!;
+  for (const x of ARENAS) if (trophies >= x.min) a = x;
+  return a;
+}
+
+export function nextArena(trophies: number): ArenaInfo | null {
+  return ARENAS.find((a) => a.min > trophies) ?? null;
+}
+
+/** Trophy change for a ranked bout. */
+export function trophyDelta(outcome: "win" | "loss" | "draw", ko: boolean): number {
+  if (outcome === "win") return 30 + (ko ? 6 : 0);
+  if (outcome === "draw") return 4;
+  return -18;
+}
+
+/* ── CPU opponents ─────────────────────────────────────────────── */
+
+export type BotTier = { id: string; label: string; wpm: number; accuracy: number; blurb: string };
+
+export const BOT_TIERS: BotTier[] = [
+  { id: "rookie", label: "Rookie", wpm: 28, accuracy: 0.9, blurb: "Hunts and pecks." },
+  { id: "brawler", label: "Brawler", wpm: 45, accuracy: 0.93, blurb: "Average hands, big heart." },
+  { id: "veteran", label: "Veteran", wpm: 62, accuracy: 0.95, blurb: "Touch-types in their sleep." },
+  { id: "champion", label: "Champion", wpm: 82, accuracy: 0.965, blurb: "Rarely misses." },
+  { id: "legend", label: "Legend", wpm: 105, accuracy: 0.975, blurb: "Good luck." },
+];
+
+export const BOT_NAMES = [
+  "Inkblot", "Scribbles", "Doodlebug", "Smudge", "Eraser Ed", "Graphite Gus",
+  "Margin Max", "Crosshatch", "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam",
+  "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
+];
+
+export const INK_COLORS = [
+  { id: "red", hex: "#e63946", label: "Marker Red" },
+  { id: "blue", hex: "#1d4ed8", label: "Ballpoint Blue" },
+  { id: "green", hex: "#15803d", label: "Felt Green" },
+  { id: "orange", hex: "#ea580c", label: "Crayon Orange" },
+  { id: "purple", hex: "#7e22ce", label: "Gel Purple" },
+  { id: "black", hex: "#1f2937", label: "Pencil Lead" },
+] as const;
+
+export const STYLES: { id: FightStyle; label: string; blurb: string }[] = [
+  { id: "boxer", label: "Boxer", blurb: "Jabs, crosses and uppercuts." },
+  { id: "kicker", label: "Kicker", blurb: "Long legs, longer reach." },
+  { id: "brawler", label: "Brawler", blurb: "A bit of everything." },
+];

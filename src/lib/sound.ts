@@ -82,7 +82,11 @@ if (typeof window !== "undefined") {
   window.addEventListener("pointerdown", warm, { once: true });
   window.addEventListener("keydown", warm, { once: true });
   window.addEventListener("touchstart", warm, { once: true });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") getCtx(); });
+  document.addEventListener("visibilitychange", () => {
+    // Resume (never create) the context when returning — creating one here
+    // without a gesture just leaves a suspended context behind.
+    if (document.visibilityState === "visible" && ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+  });
 }
 
 function playBuffer(buf: AudioBuffer | null, vol: number) {

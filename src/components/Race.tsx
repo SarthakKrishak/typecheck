@@ -2,6 +2,7 @@
 import { generateWords } from "../data/words";
 import { calcWpm } from "../engine/stats";
 import { hostRoom, joinRoom, localSession, sanitizeMode, sanitizeName, type NetPlayer, type RaceMode, type RaceSession, type RoomInfo } from "../lib/raceNet";
+import { getRaceWsUrl, hostRoomSocket, joinRoomSocket } from "../lib/raceSocket";
 import { useProfileStore } from "../store/useProfileStore";
 import { Avatar } from "./ProfileModal";
 
@@ -59,6 +60,12 @@ function genRoomWords(seed: string, count = 50) {
 
 function modeLabel(m: RaceMode): string {
   return m.kind === "words" ? `${m.count} words` : `${m.seconds}s race`;
+}
+
+function viaLabel(via: "ws" | "p2p" | "local", short = false): string {
+  if (via === "ws") return short ? "Live relay" : "Online • relay";
+  if (via === "p2p") return short ? "P2P" : "Online • P2P";
+  return short ? "Offline demo" : "Offline demo";
 }
 
 function ModePicker({ mode, onChange }: { mode: RaceMode; onChange: (m: RaceMode) => void }) {
@@ -169,9 +176,12 @@ export function RaceSection() {
 
   // session state
   const sessionRef = useRef<RaceSession | null>(null);
+  const activeCodeRef = useRef<string | null>(null);
+  const roomMetaRef = useRef<RoomInfo | null>(null);
   const [activeCode, setActiveCode] = useState<string | null>(null);
   const [amHost, setAmHost] = useState(false);
   const [netMode, setNetMode] = useState<"net" | "local">("net");
+  const [via, setVia] = useState<"ws" | "p2p" | "local">("ws");
   const [roster, setRoster] = useState<NetPlayer[]>([]);
   const [youId, setYouId] = useState<string>(() => myIdRef.current);
   const [words, setWords] = useState<string[]>([]);
@@ -231,29 +241,38 @@ export function RaceSection() {
     setCorrectChars(0); setLiveWpm(0); setStartTime(null); setInRace(false); setBots([]);
   }, []);
 
+  // Mirrors youId state for event callbacks (host-migration compares ids).
+  const youIdRef = useRef(youId);
+  youIdRef.current = youId;
+
   const attachSession = useCallback((session: RaceSession, code: string, meta: RoomInfo, host: boolean) => {
     sessionRef.current?.leave();
     sessionRef.current = session;
+    activeCodeRef.current = code;
     setActiveCode(code);
     setAmHost(host || session.isHost);
     setNetMode(session.mode);
-    setRoomMeta(meta);
+    setVia(session.via ?? (session.mode === "local" ? "local" : "p2p"));
+    const resolvedMeta = host ? meta : roomMetaRef.current ?? meta;
+    roomMetaRef.current = resolvedMeta;
+    setRoomMeta(resolvedMeta);
     resetTyping();
     setStartsAt(null); setCountdownN(null);
     const url = new URL(window.location.href);
     url.searchParams.set("race", code);
     window.history.replaceState({}, "", url.toString());
     if (session.mode === "local") flash("Offline demo — progress syncs between tabs on this device only.");
+    else if (session.via === "p2p") flash("Connected peer-to-peer — if players can't join, start the relay server (npm run dev:race).");
   }, [resetTyping]);
 
-  /* ── create ── */
+  /* ── create: WebSocket relay → PeerJS P2P → local tabs ── */
   const createRoom = async (isPrivate: boolean) => {
     if (busy) return;
     const limit = isPrivate ? privateLimit : freeLimit;
     const passcode = isPrivate ? privatePasscode.trim() : "";
     if (isPrivate && passcode.length < 3) { fail("Set a passcode (min 3 chars) for private room"); return; }
     setBusy(true); setJoinError(null);
-    // unique code (retry once on host-id collision)
+    // unique code (retry once on collision)
     let code = Math.random().toString(36).slice(2, 8).toUpperCase();
     const mode = sanitizeMode(isPrivate ? privateMode : freeMode);
     const need = mode.kind === "words" ? mode.count : 150; // time races need a long runway
@@ -262,6 +281,36 @@ export function RaceSection() {
       : null;
     const w = custom ?? genRoomWords(code, need);
     const events = makeEvents();
+    // 1) dedicated relay — every user on any network joins the same room
+    const wsUrl = getRaceWsUrl();
+    if (wsUrl) {
+      try {
+        const s = await hostRoomSocket({ url: wsUrl, code, words: w, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
+        finishCreate(s, code, isPrivate, limit, passcode || undefined, w, mode);
+        setBusy(false);
+        return;
+      } catch (e) {
+        const msg = (e as Error)?.message ?? "";
+        if (/at capacity/i.test(msg)) { fail(msg); setBusy(false); return; }
+        if (/taken/i.test(msg)) {
+          code = Math.random().toString(36).slice(2, 8).toUpperCase();
+          const words2 = custom ?? genRoomWords(code, need);
+          try {
+            const s = await hostRoomSocket({ url: wsUrl, code, words: words2, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
+            finishCreate(s, code, isPrivate, limit, passcode || undefined, words2, mode);
+            setBusy(false);
+            return;
+          } catch (retryError) {
+            const retryMessage = (retryError as Error)?.message ?? "";
+            if (/at capacity/i.test(retryMessage)) { fail(retryMessage); setBusy(false); return; }
+          }
+        }
+        // ws-timeout / ws-unreachable / ws-closed / join-timeout → P2P next.
+        // Auth rejects (bad data) are unrecoverable the same way over P2P,
+        // but P2P attempt is harmless — keep the chain simple.
+      }
+    }
+    // 2) peer-to-peer fallback (no relay configured or unreachable)
     try {
       try {
         const s = await hostRoom({ code, words: w, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
@@ -275,7 +324,7 @@ export function RaceSection() {
         } else throw e;
       }
     } catch (e) {
-      // signaling unreachable → offline demo lobby on this device
+      // 3) signaling unreachable → offline demo lobby on this device
       const msg = (e as Error)?.message ?? "";
       if (/signal-timeout|network|server|socket|failed|unavailable/i.test(msg)) {
         const s = localSession({ roomId: code, name, youId: myIdRef.current, events, words: w, limit, isPrivate, mode });
@@ -294,12 +343,32 @@ export function RaceSection() {
     try { navigator.clipboard.writeText(url.toString()).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); }).catch(() => {}); } catch {}
   };
 
-  /* ── join ── */
+  /* ── join: relay → P2P → same-device ── */
   const joinByCode = async (rawCode: string, pass?: string) => {
     const code = rawCode.trim().toUpperCase();
     if (!code || code.length < 3 || busy) return;
     setBusy(true); setJoinError(null);
     const events = makeEvents();
+    // 1) relay first — the host is normally there regardless of NAT
+    const wsUrl = getRaceWsUrl();
+    if (wsUrl) {
+      try {
+        const s = await joinRoomSocket({ url: wsUrl, code, name, passcode: pass, youId: myIdRef.current, events });
+        saveRoom({ id: code, words: genRoomWords(code), createdAt: Date.now(), private: !!(pass ?? joinPass), limit: 8 });
+        setRooms(getRooms());
+        // real limit/mode arrive via onRoomInfo from the welcome (see makeEvents)
+        attachSession(s, code, { limit: 8, isPrivate: !!(pass ?? joinPass), mode: { kind: "words", count: 50 } }, false);
+        setPromptId(null); setPromptPass("");
+        setBusy(false);
+        return;
+      } catch (e) {
+        const msg = (e as Error)?.message ?? "join failed";
+        // Definitive rejections — don't cascade into confusing follow-up errors.
+        if (/Wrong passcode|Room is full|at capacity/i.test(msg)) { fail(msg); setBusy(false); return; }
+        // ws-unconfigured / ws-timeout / ws-unreachable / ws-closed /
+        // "Room not found" (host may be P2P-only) → try P2P next.
+      }
+    }
     try {
       const s = await joinRoom({ code, name, passcode: pass, youId: myIdRef.current, events });
       saveRoom({ id: code, words: genRoomWords(code), createdAt: Date.now(), private: !!(pass ?? joinPass), limit: 8 });
@@ -325,17 +394,54 @@ export function RaceSection() {
     } finally { setBusy(false); }
   };
 
+  // Invite links (?race=CODE) auto-join once — otherwise shared links just
+  // pre-fill the box and guests never actually enter the room.
+  const autoJoinRef = useRef(false);
+  useEffect(() => {
+    if (autoJoinRef.current) return;
+    let code = "";
+    try { code = new URLSearchParams(window.location.search).get("race")?.trim().toUpperCase() ?? ""; } catch { code = ""; }
+    if (code && code.length >= 3) {
+      autoJoinRef.current = true;
+      setJoinCode(code);
+      window.setTimeout(() => { void joinByCode(code); }, 400);
+    }
+    // joinByCode is a fresh closure each render; the mount instance is enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const makeEvents = () => ({
     onRoster: (players: NetPlayer[], id: string) => { setRoster(players); setYouId(id); },
     onWords: (w: string[]) => setWords(w),
-    onRoomInfo: (info: RoomInfo) => setRoomMeta(info), // host's real limit/mode — fixes stale guest meta
+    onRoomInfo: (info: RoomInfo) => { roomMetaRef.current = info; setRoomMeta(info); },
     onCountdown: (at: number) => {
       resetTyping();
       setStartsAt(at);
     },
     onRejected: (reason: string) => fail(reason),
     onHostLeft: () => { flash("Host left — standings frozen. You can export or leave."); },
-    onDisconnected: () => { flash("Lost connection to host. Check your network, then rejoin."); },
+    onHostMigrated: (newHostId: string) => {
+      if (newHostId === youIdRef.current) {
+        setAmHost(true);
+        flash("You are now the host — you can start the next race.");
+      } else {
+        flash("Host left — hosting moved to another player.");
+      }
+    },
+    onDisconnected: () => {
+      const lostCode = activeCodeRef.current;
+      if (!lostCode) return;
+      activeCodeRef.current = null;
+      sessionRef.current?.leave();
+      sessionRef.current = null;
+      roomMetaRef.current = null;
+      setActiveCode(null);
+      setJoinCode(lostCode);
+      setRoster([]); setWords([]); setRoomMeta(null);
+      setStartsAt(null); setCountdownN(null);
+      resetTyping();
+      fail("Race connection lost. Check your network and rejoin the room.");
+    },
     onError: (err: string) => flash(err),
     onMode: (m: "net" | "local") => setNetMode(m),
   });
@@ -370,9 +476,11 @@ export function RaceSection() {
   }, [startsAt]);
 
   const leave = () => {
+    activeCodeRef.current = null;
+    roomMetaRef.current = null;
     sessionRef.current?.leave(); sessionRef.current = null;
     setActiveCode(null); setRoster([]); setWords([]); setRoomMeta(null);
-    setStartsAt(null); setCountdownN(null);
+    setStartsAt(null); setCountdownN(null); setVia("ws");
     resetTyping(); setJoinError(null);
     const u = new URL(window.location.href);
     u.searchParams.delete("race");
@@ -530,7 +638,7 @@ export function RaceSection() {
       <div data-tour="race" className="w-full max-w-[740px] mx-auto px-4 py-6">
         <div className="flex items-center justify-between mb-3">
           <span className="text-[11px] font-semibold tracking-widest uppercase flex items-center gap-2" style={{ color: "var(--text-dim)" }}>
-            Race • {activeCode} • {roomMeta?.isPrivate ? "Private" : "Open"} • {roomMeta ? modeLabel(roomMeta.mode) : ""} • {finished ? "Finished" : "Live"} • {netMode === "net" ? "Online" : "Offline demo"}
+            Race • {activeCode} • {roomMeta?.isPrivate ? "Private" : "Open"} • {roomMeta ? modeLabel(roomMeta.mode) : ""} • {finished ? "Finished" : "Live"} • {viaLabel(via)}
             {countdownN !== null && <span className="px-2 py-0.5 rounded-full text-[11px] font-bold" style={{ background: "var(--primary)", color: "var(--on-primary)" }}>{countdownN === 0 ? "GO!" : countdownN}</span>}
           </span>
           <button onClick={leave} className="text-[11px] font-medium px-2.5 py-1 rounded-md border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Leave</button>
@@ -617,7 +725,7 @@ export function RaceSection() {
             style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)", fontFamily: "var(--font-mono)" }}
           />
           <div className="text-[11px] mt-2 flex items-center justify-between" style={{ color: "var(--text-dim)" }}>
-            <span>{netMode === "net" ? "Live over peer-to-peer • updates ~4×/sec" : "Offline demo — same-device tabs only"}</span>
+            <span>{netMode === "net" ? (via === "ws" ? "Live over relay • updates ~5×/sec" : "Live over peer-to-peer • updates ~4×/sec") : "Offline demo — same-device tabs only"}</span>
             <span className="hidden sm:inline font-mono">{wordIdx}/{words.length}</span>
           </div>
         </div>
@@ -643,7 +751,7 @@ export function RaceSection() {
             </span>
           </div>
           <div className="flex items-center gap-2 mt-2 text-[11px]" style={{ color: "var(--text-dim)" }}>
-            <span className="px-1.5 py-0.5 rounded border font-mono" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>{netMode === "net" ? "● Online" : "● Offline demo"}</span>
+            <span className="px-1.5 py-0.5 rounded border font-mono" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>{netMode === "net" ? (via === "ws" ? "● Live relay" : "● P2P") : "● Offline demo"}</span>
             <span className="px-1.5 py-0.5 rounded border font-mono" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>{roomMeta?.isPrivate ? "🔒 Passcode on" : "Open link"}</span>
             <span className="px-1.5 py-0.5 rounded border font-mono" style={{ borderColor: "var(--border)", background: "var(--bg-card)" }}>{roomMeta ? modeLabel(roomMeta.mode) : `${words.length} words`}</span>
           </div>
@@ -686,7 +794,7 @@ export function RaceSection() {
     <div data-tour="race" className="w-full max-w-[740px] mx-auto px-4 py-6">
       <div className="flex items-center justify-between mb-5">
         <h2 className="text-[15px] font-semibold tracking-tight" style={{ color: "var(--text-strong)" }}>Race</h2>
-        <span className="text-[11px] font-mono px-2 py-1 rounded-md border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Real-time • peer-to-peer • no login</span>
+        <span className="text-[11px] font-mono px-2 py-1 rounded-md border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Real-time • relay + P2P • no login</span>
       </div>
 
       {notice && <div className="text-[11px] px-3 py-2 rounded-md border mb-3" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-dim)" }}>{notice}</div>}
@@ -731,7 +839,7 @@ export function RaceSection() {
               <span className="text-[10px] font-bold tracking-widest font-mono px-1.5 py-0.5 rounded border w-fit" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>STEP 2 • JOIN</span>
               <div className="text-[13px] font-semibold mt-2" style={{ color: "var(--text-strong)" }}>Join with a code</div>
               <div className="text-[11px] mt-0.5 mb-3" style={{ color: "var(--text-dim)" }}>Got an invite link? The code fills in automatically.</div>
-              <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 12))} placeholder="CODE — e.g. X7K2PQ" className="w-full h-9 rounded-md border px-3 text-[14px] font-mono uppercase tracking-[0.2em] text-center mb-2" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
+              <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 12))} placeholder="CODE — e.g. X7K2PQ" className="w-full h-9 rounded-md border px-3 text-[16px] font-mono uppercase tracking-[0.2em] text-center mb-2" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
               <input value={joinPass} onChange={(e) => setJoinPass(e.target.value)} placeholder="Passcode — only for 🔒 rooms" type="password" className="w-full h-8 rounded-md border px-3 text-[12px] mb-3" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
               <button onClick={() => joinByCode(joinCode, joinPass)} disabled={busy} className="mt-auto h-8 px-4 rounded-md text-[12px] font-semibold border disabled:opacity-50" style={{ background: "var(--primary)", borderColor: "var(--primary)", color: "var(--on-primary)" }}>{busy ? "Joining…" : "Join race →"}</button>
             </div>
@@ -799,7 +907,7 @@ export function RaceSection() {
               <span className="text-[10px] font-bold tracking-widest font-mono px-1.5 py-0.5 rounded border w-fit" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>STEP 2 • JOIN</span>
               <div className="text-[13px] font-semibold mt-2" style={{ color: "var(--text-strong)" }}>Join a private room</div>
               <div className="text-[11px] mt-0.5 mb-3" style={{ color: "var(--text-dim)" }}>Enter the code + passcode from your friend.</div>
-              <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 12))} placeholder="CODE — e.g. X7K2PQ" className="w-full h-9 rounded-md border px-3 text-[14px] font-mono uppercase tracking-[0.2em] text-center mb-2" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
+              <input value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 12))} placeholder="CODE — e.g. X7K2PQ" className="w-full h-9 rounded-md border px-3 text-[16px] font-mono uppercase tracking-[0.2em] text-center mb-2" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
               <input value={joinPass} onChange={(e) => setJoinPass(e.target.value)} placeholder="Passcode" type="password" className="w-full h-8 rounded-md border px-3 text-[12px] mb-3" style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }} />
               <button onClick={() => joinByCode(joinCode, joinPass)} disabled={busy} className="mt-auto h-8 px-4 rounded-md text-[12px] font-semibold border disabled:opacity-50" style={{ background: "var(--primary)", borderColor: "var(--primary)", color: "var(--on-primary)" }}>{busy ? "Joining…" : "Join room →"}</button>
             </div>

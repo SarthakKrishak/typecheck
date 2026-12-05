@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { useSettingsStore } from "../store/useSettingsStore";
 import { useHistoryStore } from "../store/useHistoryStore";
 import { useDeckStore } from "../store/useDeckStore";
 import { playMechanical, playCorrectWord } from "../lib/sound";
 
 const THEMES = [
+  { id: "graphite", label: "Graphite", desc: "Default", bg: "#19191B", surface: "#232326", border: "#2E2E32", dot: "#5E6AD2" },
   { id: "dark", label: "Ink", desc: "Neutral", bg: "#0A0A0B", surface: "#17171A", border: "#1E1E22", dot: "#5E6AD2" },
   { id: "light", label: "Paper", desc: "Clean", bg: "#FCFCFC", surface: "#FFFFFF", border: "#E6E6E8", dot: "#5E6AD2" },
   { id: "midnight", label: "Midnight", desc: "Deep blue", bg: "#050A14", surface: "#0F1A2E", border: "#162040", dot: "#3B82F6" },
@@ -18,6 +20,12 @@ export function FooterSettings() {
   const avg = useHistoryStore((x) => x.avgWpm());
   const best = useHistoryStore((x) => x.bestWpm());
   const deck = useDeckStore();
+  const [manualWord, setManualWord] = useState("");
+  const addManual = () => {
+    const parts = manualWord.split(/[^a-zA-Z'’-]+/).filter(Boolean);
+    if (parts.length) deck.addWords(parts);
+    setManualWord("");
+  };
 
   return (
     <div id="footer-settings" className="w-full max-w-[740px] mx-auto px-4 py-10">
@@ -214,7 +222,7 @@ export function FooterSettings() {
             </div>
           ) : (
             <>
-              <div className="space-y-1 max-h-[220px] overflow-auto pr-1">
+              <div tabIndex={0} className="space-y-1 max-h-[220px] overflow-auto pr-1">
                 <div className="grid grid-cols-[56px_1fr_56px] gap-2 px-2 pb-1 text-[10px] font-semibold tracking-widest uppercase" style={{ color: "var(--text-faint)" }}>
                   <span>WPM</span><span>Meta</span><span className="text-right">Acc</span>
                 </div>
@@ -244,7 +252,7 @@ export function FooterSettings() {
           </label>
         </div>
         {deck.words.length === 0 ? (
-          <div className="text-[11px] mt-3 py-4 text-center rounded-md border border-dashed" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)", color: "var(--text-dim)" }}>Deck empty — save weak words from coach or add manually. Drill injects 30% deck words into next test.</div>
+          <div className="text-[11px] mt-3 py-4 text-center rounded-md border border-dashed" style={{ borderColor: "var(--border)", background: "var(--bg-subtle)", color: "var(--text-dim)" }}>Deck empty — save weak words from coach or add manually below. Drill injects 30% deck words into next test.</div>
         ) : (
           <>
             <div className="flex flex-wrap gap-1.5 mt-3 max-h-[80px] overflow-auto">
@@ -259,12 +267,24 @@ export function FooterSettings() {
               <button onClick={() => deck.clear()} className="h-6 px-2.5 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Clear deck</button>
               <span className="text-[11px] py-1" style={{ color: "var(--text-dim)" }}>Auto-injects when enabled — 30% of next test uses deck words.</span>
             </div>
+            <div className="flex gap-2 mt-2">
+              <input
+                value={manualWord}
+                onChange={(e) => setManualWord(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") addManual(); }}
+                placeholder="Add words manually — e.g. rhythm giraffe"
+                aria-label="Add words to vocabulary deck"
+                className="flex-1 h-7 rounded-md border px-2.5 text-[12px]"
+                style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }}
+              />
+              <button onClick={addManual} disabled={!manualWord.trim()} className="h-7 px-3 rounded-md text-[11px] font-medium border disabled:opacity-50" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>Add</button>
+            </div>
           </>
         )}
       </div>
 
       <div className="mt-6 text-[11px] leading-relaxed text-center" style={{ color: "var(--text-dim)" }}>
-        <span className="font-medium" style={{ color: "var(--text-strong)" }}>typecheck</span> — open source. Free forever. Built for speed.
+        <span className="font-medium" style={{ color: "var(--text-strong)" }}>typecheck</span> — free forever. Built for speed.
       </div>
     </div>
   );

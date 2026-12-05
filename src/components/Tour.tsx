@@ -215,18 +215,3 @@ export function Tour({ open, onClose, onNavigate, onFinish }: {
     </div>
   );
 }
-
-// eslint-disable-next-line react(only-export-components)
-export function useTour() {
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    const seen = localStorage.getItem("typecraft_has_seen_tour_v1");
-    if (!seen) setTimeout(() => setOpen(true), 600);
-  }, []);
-  const close = () => {
-    localStorage.setItem("typecraft_has_seen_tour_v1", "1");
-    setOpen(false);
-  };
-  const replay = () => setOpen(true);
-  return { open, close, replay, setOpen };
-}

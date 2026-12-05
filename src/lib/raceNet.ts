@@ -74,6 +74,7 @@ export type RaceEvents = {
   onCountdown(startsAt: number): void;
   onRejected(reason: string): void;
   onHostLeft(): void;
+  onHostMigrated?(newHostId: string): void;
   onDisconnected(): void;
   onError(err: string): void;
   onMode?(mode: "net" | "local"): void;
@@ -81,6 +82,8 @@ export type RaceEvents = {
 
 export interface RaceSession {
   mode: "net" | "local";
+  /** Transport used: ws (dedicated relay) vs p2p (PeerJS) vs local tabs. */
+  via?: "ws" | "p2p" | "local";
   youId: string;
   isHost: boolean;
   sendProgress(p: number, wpm: number, finished: boolean, finishedAt?: number): void;
@@ -282,6 +285,7 @@ export async function hostRoom(opts: {
   let lastPartial = 0;
   return {
     mode: "net",
+    via: "p2p",
     youId: me.id,
     isHost: true,
     sendProgress(p, wpm, finished, finishedAt) {
@@ -332,6 +336,7 @@ export async function joinRoom(opts: {
 
   const session: RaceSession = {
     mode: "net",
+    via: "p2p",
     youId: self.id, // replaced by host-assigned id on welcome
     isHost: false,
     sendProgress(p, wpm, finished, finishedAt) {
@@ -442,6 +447,7 @@ export function localSession(opts: {
   let lastPartial = 0;
   return {
     mode: "local",
+    via: "local",
     youId: me.id,
     isHost: true, // anyone may start locally
     sendProgress(p, wpm, finished, finishedAt) {

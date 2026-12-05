@@ -1,0 +1,248 @@
+import { getRaceWsUrl } from "../../lib/raceUrl";
+import { COMMON_WORDS } from "../../data/words";
+import { arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, type BotTier, type FightStyle } from "../game/rules";
+import { emptySnapshot, type Snapshot } from "../game/fight";
+import type { FighterProfile, PublicStats } from "../store/useArenaStore";
+
+/* ═══════════════════════════════════════════════════════════════════
+   Matchmaking.
+   With a relay (server/race-server.mjs, VITE_RACE_WS_URL) players are
+   paired for real. Without one — or if nobody shows up in time — you
+   get a CPU opponent, clearly labelled as such in the UI.
+   ═══════════════════════════════════════════════════════════════════ */
+
+export const ARENA_PROTO_V = 1;
+const CONNECT_MS = 5000;
+const SEARCH_MS = 15000;
+/** Versus card + 3-2-1 countdown before the bell. */
+export const PRE_FIGHT_MS = 7500;
+
+export type Opponent = {
+  name: string;
+  color: string;
+  style: FightStyle;
+  catchphrase: string;
+  stats: PublicStats | null;
+  isBot: boolean;
+  tier?: BotTier;
+  bot?: { wpm: number; accuracy: number };
+};
+
+export type FightOver = { winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" };
+
+export interface FightLink {
+  send(s: Snapshot): void;
+  onOpp: ((s: Snapshot) => void) | null;
+  onOver: ((o: FightOver) => void) | null;
+  onDrop: (() => void) | null;
+  close(): void;
+}
+
+export type MatchTicket = {
+  opponent: Opponent;
+  words: string[];
+  /** performance.now() timestamp when the bell rings. */
+  startsAt: number;
+  link: FightLink | null;
+};
+
+export function fightWords(n = 240): string[] {
+  const pool = (COMMON_WORDS as readonly string[]).filter((w) => /^[a-z]+$/.test(w));
+  const out: string[] = [];
+  let prev = "";
+  while (out.length < n) {
+    const w = pool[Math.floor(Math.random() * pool.length)]!;
+    if (w !== prev) out.push(w);
+    prev = w;
+  }
+  return out;
+}
+
+const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]!;
+
+/** A CPU opponent. Ranked bots are tuned near the player's level. */
+export function makeBot(me: FighterProfile, opts: { tier?: BotTier; trophies: number; recentWpm: number }): Opponent {
+  let tier = opts.tier;
+  let wpm: number;
+  if (tier) {
+    wpm = tier.wpm + Math.round((Math.random() - 0.5) * 6);
+  } else {
+    const arena = arenaFor(opts.trophies);
+    const base = opts.recentWpm > 0 ? opts.recentWpm : 32 + arena.id * 9;
+    wpm = Math.round(Math.max(20, Math.min(130, base * (0.84 + Math.random() * 0.24))));
+    tier = BOT_TIERS.reduce((best, t) => (Math.abs(t.wpm - wpm) < Math.abs(best.wpm - wpm) ? t : best), BOT_TIERS[0]!);
+  }
+  const colors = INK_COLORS.filter((c) => c.hex !== me.color);
+  return {
+    name: pick(BOT_NAMES),
+    color: pick(colors).hex,
+    style: pick(["boxer", "kicker", "brawler"] as const),
+    catchphrase: pick(["Beep boop. Prepare to be punched.", "My keyboard has no backspace.", "I was compiled for this.", "Error 404: mercy not found.", "Typing at the speed of fight."]),
+    stats: null,
+    isBot: true,
+    tier,
+    bot: { wpm, accuracy: tier.accuracy },
+  };
+}
+
+type ServerMsg =
+  | { t: "mm.queued" }
+  | { t: "mm.matched"; opponent: { name: string; color: string; style: FightStyle; catchphrase: string; stats: PublicStats }; words: string[]; startsIn: number }
+  | { t: "f.opp"; s: Snapshot }
+  | { t: "f.over"; winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" }
+  | { t: "reject"; reason: string };
+
+function connect(url: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    let ws: WebSocket;
+    try { ws = new WebSocket(url); } catch (e) { reject(e); return; }
+    const timer = window.setTimeout(() => { try { ws.close(); } catch { /* noop */ } reject(new Error("timeout")); }, CONNECT_MS);
+    ws.onopen = () => { window.clearTimeout(timer); resolve(ws); };
+    ws.onerror = () => { window.clearTimeout(timer); reject(new Error("unreachable")); };
+  });
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const t = window.setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { window.clearTimeout(t); reject(new DOMException("aborted", "AbortError")); }, { once: true });
+  });
+
+const ESC = /\p{Cc}/gu;
+const clean = (s: unknown, max: number) => String(s ?? "").replace(ESC, "").slice(0, max);
+
+function sanitizeSnapshot(raw: unknown): Snapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const num = (v: unknown, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 0);
+  const acts = ["jab", "cross", "hook", "kick", "uppercut", "special", "miss"];
+  return {
+    ...emptySnapshot(),
+    dealt: num(o.dealt, 1000), self: num(o.self, 1000), combo: num(o.combo, 9999),
+    wpm: num(o.wpm, 400), acc: num(o.acc, 100), seq: num(o.seq, 1e9),
+    act: typeof o.act === "string" && acts.includes(o.act) ? (o.act as Snapshot["act"]) : null,
+    heavy: o.heavy === true,
+  };
+}
+
+export async function searchMatch(opts: {
+  me: FighterProfile;
+  stats: PublicStats;
+  clientId: string;
+  recentWpm: number;
+  signal: AbortSignal;
+  onStatus: (s: string) => void;
+}): Promise<MatchTicket> {
+  const { signal } = opts;
+  const words = fightWords();
+  const botTicket = (): MatchTicket => ({
+    opponent: makeBot(opts.me, { trophies: opts.stats.trophies, recentWpm: opts.recentWpm }),
+    words,
+    startsAt: performance.now() + PRE_FIGHT_MS,
+    link: null,
+  });
+
+  const url = getRaceWsUrl();
+  if (!url) {
+    opts.onStatus("Scouting the gym for challengers…");
+    await sleep(1500 + Math.random() * 1000, signal);
+    return botTicket();
+  }
+
+  let ws: WebSocket;
+  try {
+    opts.onStatus("Connecting to the arena…");
+    ws = await connect(url);
+  } catch {
+    if (signal.aborted) throw new DOMException("aborted", "AbortError");
+    opts.onStatus("Arena server is napping — finding a sparring partner…");
+    await sleep(900, signal);
+    return botTicket();
+  }
+
+  return new Promise<MatchTicket>((resolve, reject) => {
+    let done = false;
+    const finish = (fn: () => void) => { if (!done) { done = true; window.clearTimeout(giveUp); fn(); } };
+    const send = (m: unknown) => { try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); } catch { /* drop */ } };
+
+    const giveUp = window.setTimeout(() => {
+      finish(() => {
+        send({ t: "mm.cancel" });
+        try { ws.close(); } catch { /* noop */ }
+        opts.onStatus("No challengers right now — a CPU steps into the ring!");
+        resolve(botTicket());
+      });
+    }, SEARCH_MS);
+
+    signal.addEventListener("abort", () => finish(() => {
+      send({ t: "mm.cancel" });
+      try { ws.close(); } catch { /* noop */ }
+      reject(new DOMException("aborted", "AbortError"));
+    }), { once: true });
+
+    const link: FightLink = {
+      onOpp: null, onOver: null, onDrop: null,
+      send: (s) => send({ t: "f.state", s }),
+      close: () => {
+        ws.onclose = null;
+        send({ t: "bye" });
+        try { ws.close(); } catch { /* noop */ }
+      },
+    };
+
+    ws.onmessage = (e) => {
+      let m: ServerMsg;
+      try { m = JSON.parse(String(e.data)); } catch { return; }
+      if (!m || typeof m.t !== "string") return;
+      if (m.t === "mm.queued") opts.onStatus("In the queue — waiting for a challenger…");
+      else if (m.t === "reject") {
+        finish(() => { try { ws.close(); } catch { /* noop */ } resolve(botTicket()); });
+      } else if (m.t === "mm.matched") {
+        const o = m.opponent ?? ({} as never);
+        const st = (o.stats ?? {}) as Partial<PublicStats>;
+        const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
+        const opp: Opponent = {
+          name: clean(o.name, 18) || "Challenger",
+          color: /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1d4ed8",
+          style: (["boxer", "kicker", "brawler"] as const).includes(o.style) ? o.style : "brawler",
+          catchphrase: clean(o.catchphrase, 48),
+          stats: { played: n(st.played), wins: n(st.wins), trophies: n(st.trophies), bestWpm: n(st.bestWpm) },
+          isBot: false,
+        };
+        const w = Array.isArray(m.words) ? m.words.filter((x): x is string => typeof x === "string" && /^[a-z]{1,20}$/.test(x)) : [];
+        const startsIn = typeof m.startsIn === "number" ? Math.max(3000, Math.min(15000, m.startsIn)) : PRE_FIGHT_MS;
+        finish(() => resolve({ opponent: opp, words: w.length >= 50 ? w : words, startsAt: performance.now() + startsIn, link }));
+      } else if (m.t === "f.opp") {
+        const s = sanitizeSnapshot(m.s);
+        if (s) link.onOpp?.(s);
+      } else if (m.t === "f.over") {
+        const winner = m.winner === "you" || m.winner === "opp" ? m.winner : "draw";
+        const reason = m.reason === "ko" || m.reason === "forfeit" ? m.reason : "time";
+        link.onOver?.({ winner, reason });
+      }
+    };
+    ws.onclose = () => {
+      if (!done) finish(() => resolve(botTicket()));
+      else link.onDrop?.();
+    };
+
+    send({
+      t: "mm.queue",
+      v: ARENA_PROTO_V,
+      clientId: opts.clientId,
+      profile: { name: opts.me.name, color: opts.me.color, style: opts.me.style, catchphrase: opts.me.catchphrase },
+      stats: opts.stats,
+      words,
+    });
+  });
+}
+
+/** Practice: always a CPU of the chosen tier. */
+export function practiceTicket(me: FighterProfile, tier: BotTier): MatchTicket {
+  return {
+    opponent: makeBot(me, { tier, trophies: 0, recentWpm: 0 }),
+    words: fightWords(),
+    startsAt: performance.now() + PRE_FIGHT_MS,
+    link: null,
+  };
+}

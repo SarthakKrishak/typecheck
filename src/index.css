@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Lexend:wght@400;500&family=Atkinson+Hyperlegible:wght@400;700&display=swap');
 
 @theme {
   --font-sans: "Instrument Sans", system-ui, -apple-system, sans-serif;
@@ -152,8 +151,64 @@ button:focus-visible, a:focus-visible { outline: 1.5px solid var(--ring); outlin
 /* ═══ Animations ═══ */
 @keyframes fadeIn { from { opacity:0; transform: translateY(3px) } to { opacity:1; transform: translateY(0) } }
 
+/* ═══ Reduced motion — honor the OS setting ═══ */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  html { scroll-behavior: auto !important; }
+  .caret, .char-block-active.blink, .char-underline-active.blink, .caret-flash { animation: none !important; opacity: 1 !important; }
+}
+
 /* ═══ Scrollbar ═══ */
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 2px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Product shell refresh */
+:root {
+  --shadow-sm: 0 1px 2px rgba(0,0,0,.22), 0 1px 1px rgba(255,255,255,.025) inset;
+  --shadow-md: 0 8px 24px rgba(0,0,0,.18), 0 1px 1px rgba(255,255,255,.035) inset;
+  --shadow-lg: 0 20px 56px rgba(0,0,0,.34);
+}
+html { background: var(--bg); }
+body {
+  background:
+    radial-gradient(ellipse at 50% -18rem, color-mix(in srgb, var(--primary) 10%, transparent), transparent 44rem),
+    var(--bg);
+  letter-spacing: -0.015em;
+}
+.panel {
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.panel-subtle { border-radius: 10px; }
+header[data-tour="header"] {
+  background: color-mix(in srgb, var(--bg) 88%, transparent) !important;
+  backdrop-filter: blur(18px);
+  border-color: color-mix(in srgb, var(--border) 80%, transparent) !important;
+}
+header[data-tour="header"] > div {
+  max-width: 1320px;
+  height: 64px !important;
+  padding-left: 28px;
+  padding-right: 28px;
+}
+header[data-tour="header"] button,
+header[data-tour="header"] a { border-radius: 8px; }
+header[data-tour="header"] nav button { padding: 8px 12px; }
+main { width: 100%; }
+[data-tour="test-config"] { max-width: 920px; }
+[data-tour="test-config"] .panel {
+  padding: 8px;
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+}
+[data-tour="typing-area"] { max-width: 920px; }
+[data-tour="typing-area"] .panel { border-radius: 14px; }
+#footer-settings { max-width: 1000px; }
+button { -webkit-tap-highlight-color: transparent; }
+@media (max-width: 640px) {
+  header[data-tour="header"] > div { height: 56px !important; padding-left: 16px; padding-right: 16px; }
+  [data-tour="test-config"] .panel { padding: 6px; }
+}

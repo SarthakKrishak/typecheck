@@ -30,6 +30,10 @@ export const useDailyStore = create<DailyState>()(
       bestStreak: 0,
       history: [],
       record: (date, wpm, accuracy) => {
+        // Guard against corrupt input, OS clock jumps, and time-travel: only
+        // sane calendar dates are accepted, otherwise the streak is untouched.
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < "2020-01-01" || date > "2100-12-31") return null;
+        if (!Number.isFinite(wpm) || !Number.isFinite(accuracy)) return null;
         const s = get();
         if (s.lastDate === date && s.history.some((h) => h.date === date)) {
           // already done — keep best
@@ -75,4 +79,13 @@ export function todayKey(): string {
   const mm = String(n.getMonth() + 1).padStart(2, "0");
   const dd = String(n.getDate()).padStart(2, "0");
   return `${n.getFullYear()}-${mm}-${dd}`;
+}
+
+export function utcTodayKey(): string {
+  // UTC calendar day — the shared daily word list must be identical for every
+  // user worldwide, regardless of timezone (streaks still use todayKey).
+  const n = new Date();
+  const mm = String(n.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(n.getUTCDate()).padStart(2, "0");
+  return `${n.getUTCFullYear()}-${mm}-${dd}`;
 }

@@ -43,8 +43,10 @@ export function ReplayTheater({ run, words, onClose, paceOnly }: Props) {
   while (lo < hi) { const mid = (lo + hi) >> 1; if (evts[mid] <= t) lo = mid + 1; else hi = mid; }
   const charsDone = lo;
 
-  // map char count → word/char position
-  let acc = 0, wIdx = 0, cIdx = 0;
+  // map char count → word/char position (default to the end: if the
+  // recording outruns the reconstructed text, the playhead parks at the
+  // finish instead of snapping back to the start)
+  let acc = 0, wIdx = Math.max(0, words.length - 1), cIdx = words.length ? words[words.length - 1].length : 0;
   outer: for (let i = 0; i < words.length; i++) {
     for (let c = 0; c <= words[i].length; c++) {
       if (acc >= charsDone) { wIdx = i; cIdx = c; break outer; }
@@ -52,9 +54,10 @@ export function ReplayTheater({ run, words, onClose, paceOnly }: Props) {
     }
   }
 
-  // live WPM at this scrub point
-  const elapsedSec = Math.max(0.001, t / 1000);
-  const liveWpm = Math.round((charsDone / 5) / (elapsedSec / 60));
+  // live WPM at this scrub point (no reading before half a second — the
+  // math explodes toward infinity at t≈0)
+  const elapsedSec = Math.max(0.5, t / 1000);
+  const liveWpm = t < 500 ? 0 : Math.round((charsDone / 5) / (elapsedSec / 60));
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>

@@ -46,10 +46,7 @@ export function Tooltip({ content, children, side = "top", className }: TooltipP
       style={{ display: "inline-flex" }}
       onMouseEnter={show}
       onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
       onClick={toggleTouch}
-      tabIndex={0}
     >
       {children}
       {visible && (

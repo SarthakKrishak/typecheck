@@ -3,18 +3,23 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
-export default defineConfig({
+// A machine-wide NODE_ENV=development would otherwise make `vite build` ship
+// React's development bundles (2x bigger, much slower). Builds are always production.
+export default defineConfig(({ command }) => {
+  if (command === "build") process.env.NODE_ENV = "production";
+  return {
+  define: command === "build" ? { "process.env.NODE_ENV": JSON.stringify("production") } : {},
   plugins: [
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "logo.png", "sounds/*.wav"],
+      includeAssets: ["favicon.svg", "favicon.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "logo.png", "sounds/*.wav"],
       manifest: {
-        name: "Typecheck - Free Online Typing Test",
+        name: "Typecheck Arena - Type to Fight",
         short_name: "Typecheck",
-        description: "Free open-source typing test. Measure WPM, race friends, track progress.",
-        theme_color: "#19191B",
-        background_color: "#19191B",
+        description: "Type to fight: a hand-drawn stickman typing game. Every word is a punch.",
+        theme_color: "#fbf7ee",
+        background_color: "#fbf7ee",
         display: "standalone",
         start_url: "/",
         icons: [
@@ -34,4 +39,5 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: 850,
   },
+  };
 })

@@ -24,7 +24,6 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
   const [themeOpen, setThemeOpen] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [stars, setStars] = useState<number | null>(null);
   const themeRef = useRef<HTMLDivElement>(null);
   const soundRef = useRef<HTMLDivElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
@@ -33,13 +32,6 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
   const current = THEMES.find((t) => t.id === theme) ?? THEMES[0];
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
   const mod = isMac ? "⌘" : "Ctrl";
-
-  useEffect(() => {
-    fetch("https://api.github.com/repos/SarthakKrishak/Typecraft")
-      .then((r) => r.json())
-      .then((d) => { if (d.stargazers_count !== undefined) setStars(d.stargazers_count); })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     const close = (e: MouseEvent) => {
@@ -55,8 +47,13 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      const inField = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
-      if (e.key === "?" && !inField && !e.metaKey && !e.ctrlKey) { e.preventDefault(); setHelpOpen((v) => !v); return; }      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); const i = THEMES.findIndex((t) => t.id === theme); setTheme(THEMES[(i + 1) % THEMES.length].id as never); }
+      const inField = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if (e.key === "?" && !inField && !e.metaKey && !e.ctrlKey) { e.preventDefault(); setHelpOpen((v) => !v); return; }
+      // Never hijack keys while the user types in a field (nickname, race
+      // code, passcode, custom text) — e.g. Ctrl+E in the race box must not
+      // navigate away, Ctrl+Enter in a modal must not restart the test.
+      if (inField) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") { e.preventDefault(); const i = THEMES.findIndex((t) => t.id === theme); setTheme(THEMES[(i + 1) % THEMES.length].id as never); }
       if ((e.metaKey || e.ctrlKey) && e.key === "/") { e.preventDefault(); setHelpOpen((v) => !v); }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); toggle("soundOnClick"); }
       // NOTE: Ctrl/Cmd+R intentionally NOT hijacked — browser reload must keep working.
@@ -68,6 +65,7 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
   }, [theme, setTheme, toggle, onLogoClick, onViewChange]);
 
   return (
+    <>
     <header data-tour="header" className="sticky top-0 z-40 w-full" style={{ background: "var(--bg)", borderBottom: "1px solid var(--border)" }}>
       <div className="max-w-[1200px] mx-auto px-4 h-[44px] flex items-center justify-between gap-3">
         {/* Left — logo + nav + best WPM */}
@@ -77,7 +75,7 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
             <span className="text-[13px] font-semibold tracking-tight hidden sm:inline" style={{ color: "var(--text-strong)" }}>typecheck</span>
           </button>
 
-          <nav className="hidden md:flex items-center gap-0.5">
+          <nav className="hidden md:flex items-center gap-0.5" aria-label="Primary">
             {[{ id: "test", label: "Test" }, { id: "race", label: "Race" }, { id: "analytics", label: "Analytics" }, { id: "badges", label: "Badges" }].map((item) => {
               const active = activeView === item.id || (item.id === "test" && !activeView);
               return (
@@ -96,7 +94,7 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
           )}
         </div>
 
-        {/* Right — profile + labeled controls + GitHub star */}
+        {/* Right — profile + labeled controls */}
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Profile — avatar + name, opens profile hub (badges live here now) */}
           <Tooltip content="Your profile — nickname, avatar, badges">
@@ -183,20 +181,6 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
             <button onClick={() => setHelpOpen((v) => !v)} className="w-6 h-6 rounded-[4px] flex items-center justify-center text-[10px] font-mono border" style={{ background: "transparent", borderColor: "var(--border)", color: "var(--text-dim)" }}>?</button>
           </Tooltip>
 
-          {/* GitHub Star */}
-          <a
-            href="https://github.com/SarthakKrishak/Typecraft"
-            target="_blank"
-            rel="noreferrer"
-            className="hidden sm:inline-flex h-6 px-2.5 rounded-[4px] items-center gap-1.5 text-[11px] font-medium border ml-1"
-            style={{ background: "var(--bg-card)", borderColor: "var(--border-strong)", color: "var(--text-strong)" }}
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-            Star
-            {stars !== null && (
-              <span className="text-[10px] font-mono px-1 py-px rounded-[3px]" style={{ background: "var(--bg-muted)", color: "var(--text-dim)" }}>{stars >= 1000 ? `${(stars / 1000).toFixed(1)}k` : stars}</span>
-            )}
-          </a>
         </div>
 
         {/* Help modal */}
@@ -226,5 +210,23 @@ export function Header({ onLogoClick, activeView, onViewChange, onTour, onProfil
         )}
       </div>
     </header>
+    <MobileNav activeView={activeView} onViewChange={onViewChange} />
+    </>
+  );
+}
+
+function MobileNav({ activeView, onViewChange }: { activeView?: string; onViewChange?: (v: string) => void }) {
+  // Compact view switcher for small screens (desktop nav is md+ only).
+  return (
+    <nav aria-label="Primary" className="md:hidden w-full border-b" style={{ background: "var(--bg)", borderColor: "var(--border)" }}>
+      <div className="max-w-[1200px] mx-auto px-4 flex items-center gap-1 overflow-x-auto py-1.5">
+        {[{ id: "test", label: "Test" }, { id: "race", label: "Race" }, { id: "analytics", label: "Analytics" }, { id: "badges", label: "Badges" }].map((item) => {
+          const active = activeView === item.id || (item.id === "test" && !activeView);
+          return (
+            <button key={item.id} onClick={() => onViewChange?.(item.id)} className="px-3 py-1.5 text-[12.5px] font-medium rounded-[6px] shrink-0" style={{ color: active ? "var(--text-strong)" : "var(--text-dim)", background: active ? "var(--bg-muted)" : "transparent" }}>{item.label}</button>
+          );
+        })}
+      </div>
+    </nav>
   );
 }

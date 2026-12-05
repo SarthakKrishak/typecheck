@@ -74,7 +74,16 @@ export function WeakKeyCoach({ onDrill }: { onDrill?: (words: string[]) => void 
   const drillWords = useMemo(() => {
     if (weakKeys.length === 0) return [];
     const filtered = COMMON_WORDS.filter((w) => weakKeys.some((k) => w.includes(k)));
-    const shuffled = [...filtered].sort(() => Math.random() - 0.5);
+    let seed = weakKeys.join("").split("").reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 2166136261);
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const shuffled = [...filtered];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
     return shuffled.slice(0, 25);
   }, [weakKeys]);
 

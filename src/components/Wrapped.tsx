@@ -35,12 +35,7 @@ export function Wrapped() {
   const close = useCallback(() => setOpen(false), []);
   useModalBehavior(open, close, dialogRef);
 
-  // eslint-disable-next-line react-hooks(exhaustive-deps)
-  useEffect(() => {
-    if (open) requestAnimationFrame(() => requestAnimationFrame(() => draw()));
-  }, [open, name]);
-
-  function compute() {
+  const draw = useCallback(() => {
     const runs = history.slice(0, 50);
     const best = Math.max(...history.map((h) => h.wpm), 0);
     const bestRun = history.reduce((a, b) => (b.wpm > (a?.wpm ?? 0) ? b : a), history[0]);
@@ -49,11 +44,7 @@ export function Wrapped() {
     const avgCons = runs.length ? Math.round(runs.reduce((a, b) => a + b.consistency, 0) / runs.length) : 0;
     const burst = Math.max(...runs.map((r) => r.burst || r.wpm), 0);
     const totalMin = Math.round(history.reduce((a, b) => a + b.time, 0) / 60);
-    return { best, bestRun, avgWpm, avgAcc, avgCons, burst, totalMin };
-  }
-
-  function draw() {
-    const d = compute();
+    const d = { best, bestRun, avgWpm, avgAcc, avgCons, burst, totalMin };
     const t = tier(d.best);
     const W = 1024; const H = 1456;
     const cv = canvasRef.current;
@@ -296,7 +287,16 @@ export function Wrapped() {
     x.strokeStyle = hexA(t.frame, 0.35);
     x.lineWidth = 2;
     x.stroke(card);
-  }
+  }, [history, name, dailyStreak]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Viewing the card unlocks the "Card Holder" badge (checked via this key).
+    try { localStorage.setItem("typecraft_card_name", name || "Player"); } catch { /* private mode */ }
+    let secondFrame = 0;
+    const firstFrame = requestAnimationFrame(() => { secondFrame = requestAnimationFrame(draw); });
+    return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(secondFrame); };
+  }, [open, name, draw]);
 
   return (
     <>
@@ -317,7 +317,7 @@ export function Wrapped() {
               />
               <div className="flex gap-2 ml-auto">
                 <button onClick={() => { const cv = canvasRef.current; if (!cv) return; const a = document.createElement("a"); a.download = `typecheck-fut-${Date.now()}.png`; a.href = cv.toDataURL("image/png"); a.click(); }} className="h-7 px-3 rounded-md text-[11px] font-semibold" style={{ background: "var(--text-strong)", color: "var(--bg)" }}>Save PNG</button>
-                <button onClick={() => { const dd = compute(); navigator.clipboard.writeText(`${dd.best} WPM — my typecheck FUT card`).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }} className="h-7 px-3 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>{copied ? "Copied" : "Share"}</button>
+                <button onClick={() => { const dd = { best: Math.max(...history.map((run) => run.wpm), 0) }; navigator.clipboard.writeText(`${dd.best} WPM — my typecheck FUT card`).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }} className="h-7 px-3 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>{copied ? "Copied" : "Share"}</button>
                 <button onClick={() => setOpen(false)} className="h-7 w-7 rounded-md border text-[12px]" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>×</button>
               </div>
             </div>

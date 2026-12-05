@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { COMMON_WORDS } from "../data/words";
-import { useDailyStore, mulberry32, todayKey } from "../store/useDailyStore";
+import { useDailyStore, mulberry32, todayKey, utcTodayKey } from "../store/useDailyStore";
 
 // Daily Challenge — same seeded words worldwide, local streaks
 export function DailyChallenge({ onStart, active, doneResult }: { onStart: (words: string[]) => void; active: boolean; doneResult?: { wpm: number; accuracy: number } | null }) {
@@ -23,14 +23,17 @@ export function DailyChallenge({ onStart, active, doneResult }: { onStart: (word
     if (!active && !doneResult) setJustDone(null);
   }, [active, doneResult]);
 
+  // Seeded from the UTC day so every user worldwide gets the same 25 words
+  // (the streak itself still follows the user's local midnight via today).
+  const seedDay = utcTodayKey();
   const words = useMemo(() => {
     let h = 0;
-    for (const ch of today) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    for (const ch of seedDay) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const rnd = mulberry32(h);
     const out: string[] = [];
     for (let i = 0; i < 25; i++) out.push(COMMON_WORDS[Math.floor(rnd() * COMMON_WORDS.length)]);
     return out;
-  }, [today]);
+  }, [seedDay]);
 
   const share = (wpm: number, acc: number) => {
     navigator.clipboard.writeText(`DAY ${daily.streak} — ${wpm} WPM at ${acc}% on today's typecheck challenge`).catch(() => {});

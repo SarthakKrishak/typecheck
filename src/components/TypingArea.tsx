@@ -68,13 +68,14 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
   // erased with backspace — this is what raw WPM is computed from, matching
   // Monkeytype / 10FastFingers gross-WPM convention.
   const [keystrokes, setKeystrokes] = useState(0);
-  const [wordStats, setWordStats] = useState<{ c: number; ic: number; ex: number; miss: number }[]>([]);
+  const [wordStats, setWordStats] = useState<{ c: number; ic: number; ex: number; miss: number; sp: number }[]>([]);
   const [capsOn, setCapsOn] = useState(false);
   const [githubUrl, setGithubUrl] = useState("");
   const [fetchingCode, setFetchingCode] = useState(false);
   const charErrorRef = useRef<Record<string, number>>({});
   const bigramErrorRef = useRef<Record<string, number>>({});
   const replayRef = useRef<number[]>([]);
+  const composingRef = useRef(false);
   const playTick = (ok: boolean) => {
     if (!settings.soundOnClick || !settings.soundKeys) return;
     playMechanical(ok);
@@ -140,8 +141,12 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
 
   const timeLimit = settings.mode === "time" ? settings.time : 0;
   const wordsLimit = settings.mode === "words" ? settings.words : 0;
+  const liveAcc = correctChars + incorrectChars + extraCount + missedCount > 0
+    ? Math.round((correctChars / (correctChars + incorrectChars + extraCount + missedCount)) * 100)
+    : 100;
 
   const reset = useCallback(() => {
+    if (finishTimerRef.current) { window.clearTimeout(finishTimerRef.current); finishTimerRef.current = null; }
     const newWords = gen(useSettingsStore.getState());
     setWords(newWords); setInput(""); setWordIdx(0); setHistory([]); setExtraChars([]); setWordStats([]);
     charErrorRef.current = {}; bigramErrorRef.current = {}; replayRef.current = [];
@@ -171,12 +176,25 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
   const extraCountRef = useRef(0);
   const keystrokeRef = useRef(0);
   const wpmHistoryLenRef = useRef(0);
+  const liveAccRef = useRef(liveAcc);
   const finishRef = useRef<(e?: number) => void>(() => {});
-  correctCharsRef.current = correctChars;
-  incorrectCharsRef.current = incorrectChars;
-  extraCountRef.current = extraCount;
-  keystrokeRef.current = keystrokes;
-  wpmHistoryLenRef.current = wpmHistory.length;
+  // Finish is scheduled via setTimeout(0) so the final commit's state lands
+  // first. Track the timer so reset()/unmount can cancel a stale finish —
+  // otherwise a same-tick restart fires a phantom result with fresh counters.
+  const finishTimerRef = useRef<number | null>(null);
+  const scheduleFinish = (elapsedSec: number) => {
+    if (finishTimerRef.current) window.clearTimeout(finishTimerRef.current);
+    finishTimerRef.current = window.setTimeout(() => { finishTimerRef.current = null; finishRef.current(elapsedSec); }, 0);
+  };
+  useEffect(() => () => { if (finishTimerRef.current) window.clearTimeout(finishTimerRef.current); }, []);
+  useLayoutEffect(() => {
+    correctCharsRef.current = correctChars;
+    incorrectCharsRef.current = incorrectChars;
+    extraCountRef.current = extraCount;
+    keystrokeRef.current = keystrokes;
+    wpmHistoryLenRef.current = wpmHistory.length;
+    liveAccRef.current = liveAcc;
+  }, [correctChars, incorrectChars, extraCount, keystrokes, wpmHistory.length, liveAcc]);
 
   useEffect(() => {
     if (startTime === null || finished) return;
@@ -206,10 +224,13 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     if (settings.mode === "time") e = Math.min(e, timeLimit);
     const finalMissed = missedCount + (() => {
       let missed = 0;
-      if (wordIdx < words.length) {
+      // Only modes with a fixed finish line (words/quote/custom) can "miss" the
+      // tail. Time/zen end whenever the user stops — untyped words are not misses.
+      const hasFinishLine = settings.mode === "words" || settings.mode === "quote" || settings.mode === "custom";
+      if (hasFinishLine && wordIdx < words.length) {
         const cur = words[wordIdx] ?? "";
         if (input.length < cur.length) missed += cur.length - input.length;
-        for (let i = wordIdx + 1; i < words.length; i++) if (settings.mode !== "time") missed += words[i].length + 1;
+        for (let i = wordIdx + 1; i < words.length; i++) missed += words[i].length + 1;
       }
       return missed;
     })();
@@ -249,10 +270,18 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     setFinished(true); onResult(result);
     if (drillWords) onDrillDone?.();
   };
-  finishRef.current = finish;
+  useLayoutEffect(() => { finishRef.current = finish; });
 
   const handleInput = (val: string) => {
     if (finished) return;
+    // IME composition (CJK, mobile autocorrect): intermediates are not real
+    // keystrokes. Update the display only; the final committed value flows
+    // through as a normal change with isComposing === false.
+    if (composingRef.current) {
+      const cur = words[wordIdx] ?? "";
+      setInput(val.length > cur.length + 8 ? val.slice(0, cur.length + 8) : val);
+      return;
+    }
     // Stray leading space: ignore completely — no clock, no keystroke.
     // (Starting the timer here would deflate WPM on every accidental tap.)
     if (val.endsWith(" ") && input.length === 0) { setInput(""); return; }
@@ -302,18 +331,20 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       }
       setCorrectChars((x) => x + c); setIncorrectChars((x) => x + ic); setExtraCount((x) => x + ex); setMissedCount((x) => x + miss);
       setKeystrokes((k) => k + 1); // the committing space is a keystroke too
-      setWordStats((ws) => [...ws, { c, ic, ex, miss }]); setCorrectChars((x) => x + 1);
-      // satisfying sound only when whole word is correct — separate toggle, no delay
+      // The trailing space counts as a correct char only when the whole word
+      // is correct (matches the documented "spaces between correct words").
       const isWordCorrect = c === target.length && ic === 0 && ex === 0 && miss === 0;
+      setWordStats((ws) => [...ws, { c, ic, ex, miss, sp: isWordCorrect ? 1 : 0 }]);
+      if (isWordCorrect) setCorrectChars((x) => x + 1);
       if (isWordCorrect) playWordCorrect();
       setHistory((h) => [...h, typed]); setExtraChars((e) => { const cpy = [...e]; cpy[wordIdx] = typed.slice(target.length); return cpy; });
       const n = wordIdx + 1; setWordIdx(n); setInput("");
       // NOTE: must go through finishRef — the render-scope `finish` closes over
       // stale counters missing this final word; ref always points at the latest.
-      if (settings.mode === "words" && n >= wordsLimit) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; setTimeout(() => finishRef.current(e), 0); }
-      if (settings.mode === "quote" && n >= words.length) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; setTimeout(() => finishRef.current(e), 0); }
-      if (settings.mode === "custom" && n >= words.length) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; setTimeout(() => finishRef.current(e), 0); }
-      if (n > words.length - 20 && settings.mode !== "custom" && settings.mode !== "quote") setWords((w) => [...w, ...generateWords(40, { punctuation: settings.punctuation, numbers: settings.numbers, code: settings.language === "code" })]);
+      if (settings.mode === "words" && n >= wordsLimit) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; scheduleFinish(e); }
+      if (settings.mode === "quote" && n >= words.length) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; scheduleFinish(e); }
+      if (settings.mode === "custom" && n >= words.length) { const e = startTime ? (Date.now() - startTime) / 1000 : 0; scheduleFinish(e); }
+      if (n > words.length - 20 && (settings.mode === "time" || settings.mode === "zen")) setWords((w) => [...w, ...generateWords(40, { punctuation: settings.punctuation, numbers: settings.numbers, code: settings.language === "code" })]);
       return;
     }
     // Plain typing (no commit): accept up to 8 overflow chars, and count every
@@ -329,14 +360,16 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       cur.length > 0 && wordIdx === words.length - 1 && next === cur
     ) {
       setCorrectChars((x) => x + cur.length);
-      setWordStats((ws) => [...ws, { c: cur.length, ic: 0, ex: 0, miss: 0 }]);
+      // Last-letter finish: no trailing space typed, none counted (sp: 0),
+      // so backspace-undo stays symmetric.
+      setWordStats((ws) => [...ws, { c: cur.length, ic: 0, ex: 0, miss: 0, sp: 0 }]);
       setHistory((h) => [...h, next]);
       setExtraChars((e) => { const cpy = [...e]; cpy[wordIdx] = ""; return cpy; });
       setWordIdx(wordIdx + 1);
       setInput("");
       playWordCorrect();
       const e = startTime ? (Date.now() - startTime) / 1000 : 0;
-      setTimeout(() => finishRef.current(e), 0);
+      scheduleFinish(e);
       return;
     }
     setInput(next);
@@ -351,14 +384,14 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
         if (input.length > 0) setInput("");
         else if (wordIdx > 0) {
           const p = wordIdx - 1; const st = wordStats[p];
-          if (st) { setCorrectChars((x) => x - st.c - 1); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
+          if (st) { setCorrectChars((x) => x - st.c - st.sp); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
           setHistory((h) => h.slice(0, -1)); setExtraChars((ec) => ec.slice(0, p)); setWordStats((ws) => ws.slice(0, -1)); setWordIdx(p); setInput("");
         }
         return;
       } else if (input.length === 0 && wordIdx > 0) {
         e.preventDefault();
         const p = wordIdx - 1; const prev = history[p] ?? ""; const st = wordStats[p];
-        if (st) { setCorrectChars((x) => x - st.c - 1); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
+        if (st) { setCorrectChars((x) => x - st.c - st.sp); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
         setHistory((h) => h.slice(0, -1)); setExtraChars((ec) => ec.slice(0, p)); setWordStats((ws) => ws.slice(0, -1)); setWordIdx(p); setInput(prev);
         return;
       }
@@ -367,7 +400,10 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && !e.shiftKey) e.preventDefault();
+      // Never steal Tab from an open modal/dialog — the modal traps it itself.
+      const t = e.target as HTMLElement | null;
+      const inModal = !!t?.closest?.('[role="dialog"], dialog');
+      if (e.key === "Tab" && !e.shiftKey && !inModal) e.preventDefault();
       if (e.key === "Escape") inputRef.current?.blur();
       if (typeof (e as KeyboardEvent & { getModifierState?: (k: string) => boolean }).getModifierState === "function") {
         setCapsOn((e as KeyboardEvent & { getModifierState: (k: string) => boolean }).getModifierState("CapsLock"));
@@ -574,12 +610,9 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     return () => clearInterval(id);
   }, [updateGhost, settings.ghost, startTime, finished, ghostTarget]);
 
-  const liveElapsed = startTime ? (finished ? elapsed : (Date.now() - startTime) / 1000) : 0;
+  const liveElapsed = startTime ? elapsed : 0;
   const timeLeft = Math.max(0, Math.ceil(timeLimit - liveElapsed));
   const progress = Math.max(0, Math.min(100, settings.mode === "time" ? (liveElapsed / timeLimit) * 100 : settings.mode === "words" ? (wordIdx / Math.max(1, wordsLimit)) * 100 : (wordIdx / Math.max(1, words.length)) * 100));
-  const liveAcc = correctChars + incorrectChars + extraCount > 0 ? Math.round((correctChars / (correctChars + incorrectChars + extraCount)) * 100) : 100;
-  const liveAccRef = useRef(liveAcc);
-  liveAccRef.current = liveAcc;
 
   return (
     <div data-tour="typing-area" className="w-full max-w-[740px] mx-auto px-4">
@@ -635,7 +668,7 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
           <span className="hidden md:inline text-[11px] font-mono" style={{ color: "var(--text-dim)" }}>{Math.round(liveElapsed)}s elapsed</span>
           {settings.rhythm && startTime && !finished && (
             <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-1 rounded-md border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>
-              <span key={Math.floor(Date.now() / 667)} className="beat-dot w-2 h-2 rounded-full inline-block" style={{ background: "var(--primary)" }} /> 90 BPM
+              <span key={Math.floor((elapsed * 1000) / 667)} className="beat-dot w-2 h-2 rounded-full inline-block" style={{ background: "var(--primary)" }} /> 90 BPM
             </span>
           )}
           <button onClick={reset} className="h-7 px-2.5 rounded-md text-[12px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Restart</button>
@@ -745,6 +778,13 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
           value={input}
           onChange={(e) => handleInput(e.target.value)}
           onKeyDown={handleKeyDown}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={(e) => { composingRef.current = false; handleInput(e.currentTarget.value); }}
+          onPaste={(e) => {
+            // Pasted bulk text would corrupt per-keystroke scoring (raw WPM,
+            // replay, error maps). The custom-text textarea is the paste target.
+            e.preventDefault();
+          }}
           onFocus={() => setIsFocused(true)}
           onBlur={() => setIsFocused(false)}
           autoFocus autoCapitalize="off" autoComplete="off" autoCorrect="off" spellCheck={false}

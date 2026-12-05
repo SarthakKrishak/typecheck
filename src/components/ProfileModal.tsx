@@ -43,7 +43,9 @@ export function ProfileModal({ mode, open, onClose }: {
   const [draftName, setDraftName] = useState(profile.name);
   const [draftAvatar, setDraftAvatar] = useState(profile.avatarId);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalBehavior(mode === "profile" && open, onClose, dialogRef);
+  // Trap + focus + scroll-lock in BOTH modes. Onboard's onClose is a noop
+  // (blocking by design), but keyboard users must not Tab behind the gate.
+  useModalBehavior(open, onClose, dialogRef);
 
   // refresh drafts every time it opens
   useEffect(() => {

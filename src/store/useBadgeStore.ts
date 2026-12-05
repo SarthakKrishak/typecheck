@@ -25,7 +25,7 @@ export const BADGE_DEFS: BadgeDefWithCheck[] = [
   { id: "getting-warm", name: "Getting Warm", desc: "Complete 5 tests", icon: "5", tier: "bronze", check: (r) => r.length >= 5 },
   { id: "committed", name: "Committed", desc: "Complete 25 tests", icon: "25", tier: "silver", check: (r) => r.length >= 25 },
   { id: "veteran", name: "Veteran", desc: "Complete 100 tests", icon: "100", tier: "gold", check: (r) => r.length >= 100 },
-  { id: "legend", name: "Legend", desc: "Complete 500 tests", icon: "500", tier: "diamond", check: (r) => r.length >= 500 },
+  { id: "legend", name: "Legend", desc: "Complete 200 tests", icon: "200", tier: "diamond", check: (r) => r.length >= 200 },
 
   // ─── Speed ───
   { id: "wpm-40", name: "Cruising", desc: "Reach 40 WPM", icon: "40", tier: "bronze", check: (r) => r.some((x) => x.wpm >= 40) },

@@ -17,13 +17,28 @@ export const useDeckStore = create<DeckState>()(
       enabled: true,
       addWords: (ws) => {
         const cur = new Set(get().words);
-        ws.forEach((w) => cur.add(w.toLowerCase()));
+        ws.forEach((w) => {
+          const clean = String(w ?? "").trim().toLowerCase().slice(0, 40);
+          if (clean) cur.add(clean);
+        });
         set({ words: Array.from(cur).slice(0, 100) });
       },
-      remove: (w) => set({ words: get().words.filter((x) => x !== w) }),
+      remove: (w) => {
+        const target = String(w ?? "").trim().toLowerCase();
+        set({ words: get().words.filter((x) => x.toLowerCase() !== target) });
+      },
       clear: () => set({ words: [] }),
       setEnabled: (enabled) => set({ enabled }),
     }),
-    { name: "typecraft_deck_v1" }
+    {
+      name: "typecraft_deck_v1",
+      merge: (persisted, current) => {
+        const p = (persisted ?? {}) as Partial<DeckState>;
+        const words = Array.isArray(p.words)
+          ? p.words.filter((w): w is string => typeof w === "string" && w.trim().length > 0).map((w) => w.trim().toLowerCase().slice(0, 40)).slice(0, 100)
+          : current.words;
+        return { ...current, ...p, words, enabled: typeof p.enabled === "boolean" ? p.enabled : current.enabled };
+      },
+    }
   )
 );

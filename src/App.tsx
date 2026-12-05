@@ -1,18 +1,14 @@
-import { useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, useRef } from "react";
 import { Header } from "./components/Header";import { TestConfig } from "./components/TestConfig";
 import { TypingArea } from "./components/TypingArea";
-import { ResultView } from "./components/Result";
 import { FooterSettings } from "./components/FooterSettings";
-import { RaceSection } from "./components/Race";
-import { Tour, useTour } from "./components/Tour";
+import { Tour } from "./components/Tour";
+import { useTour } from "./components/useTour";
 import { WeakKeyCoach } from "./components/WeakKeyCoach";
 import { HealthNudge } from "./components/HealthNudge";
-import { StarPrompt } from "./components/StarPrompt";
 import { KeyboardDiagram } from "./components/KeyboardDiagram";
 import { DailyChallenge } from "./components/DailyChallenge";
-import { Wrapped } from "./components/Wrapped";
 import { CoachInsights } from "./components/CoachInsights";
-import { ReplayTheater } from "./components/ReplayTheater";
 import { BadgesPage } from "./components/BadgesPage";
 import { useBadgeStore } from "./store/useBadgeStore";
 import { useDailyStore, todayKey } from "./store/useDailyStore";
@@ -22,11 +18,22 @@ import { useSettingsStore } from "./store/useSettingsStore";
 import { useHistoryStore } from "./store/useHistoryStore";
 import type { Result } from "./engine/stats";
 
+const ResultView = lazy(() => import("./components/Result").then((m) => ({ default: m.ResultView })));
+const RaceSection = lazy(() => import("./components/Race").then((m) => ({ default: m.RaceSection })));
+const Wrapped = lazy(() => import("./components/Wrapped").then((m) => ({ default: m.Wrapped })));
+const ReplayTheater = lazy(() => import("./components/ReplayTheater").then((m) => ({ default: m.ReplayTheater })));
+
 export default function App() {
   const theme = useSettingsStore((s) => s.theme);
   const [result, setResult] = useState<Result | null>(null);
   const [testKey, setTestKey] = useState(0);
-  const [view, setView] = useState<"test" | "race" | "analytics" | "badges">("test");
+  const [view, setView] = useState<"test" | "race" | "analytics" | "badges">(() => {
+    // Invite links (?race=CODE) must land directly in the race view —
+    // otherwise the auto-join inside RaceSection never mounts.
+    try {
+      return new URLSearchParams(window.location.search).get("race")?.trim() ? "race" : "test";
+    } catch { return "test"; }
+  });
   const [drillWords, setDrillWords] = useState<string[] | null>(null);
   const [fixedWords, setFixedWords] = useState<string[] | null>(null);
   const [dailyActive, setDailyActive] = useState(false);
@@ -44,6 +51,7 @@ export default function App() {
 
   const startDaily = (words: string[]) => {
     setFixedWords(words);
+    setDrillWords(null);
     setDailyActive(true);
     setDailyDone(null);
     setResult(null);
@@ -71,6 +79,7 @@ export default function App() {
   useEffect(() => {
     const els = [
       ...document.querySelectorAll("header nav"),
+      ...document.querySelectorAll('[data-tour="test-config"]'),
       document.getElementById("footer-settings"),
       ...document.querySelectorAll("body > div footer, #root footer"),
     ].filter(Boolean) as HTMLElement[];
@@ -94,10 +103,12 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const restart = () => { setResult(null); setDailyActive(false); setFixedWords(null); setView("test"); setTestKey((k) => k + 1); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const restart = () => { setResult(null); setDailyActive(false); setFixedWords(null); setDrillWords(null); setView("test"); setTestKey((k) => k + 1); window.scrollTo({ top: 0, behavior: "smooth" }); };
   // Global: Enter to restart (result or test), Space to focus/start when idle
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Never restart underneath the guided tour (its own Enter advances steps).
+      if (tour.open) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       // Skip while typing OR while focused on any interactive control
@@ -127,7 +138,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [result, view]);
+  }, [result, view, tour.open]);
   const handleResult = (r: Result) => {
     setResult(r);
     addResult(r);
@@ -144,7 +155,10 @@ export default function App() {
     useBadgeStore.getState().evaluate(useHistoryStore.getState().results, streak);
   };
 
-  // Adaptive Lab — auto adjusts next test when enabled
+  // Adaptive Lab — auto adjusts next test when enabled.
+  // Cooldown: at most one adjustment per 3 new runs, so alternating
+  // accuracies can't oscillate the settings back and forth every run.
+  const lastAdaptiveAt = useRef(0);
   const adaptive = useSettingsStore((s) => s.adaptive);
   const setWords = useSettingsStore((s) => s.setWords);
   const setTime = useSettingsStore((s) => s.setTime);
@@ -152,24 +166,33 @@ export default function App() {
   const setPunctOn = () => { const s = useSettingsStore.getState(); if (!s.punctuation) s.toggle("punctuation"); };
   useEffect(() => {
     if (!adaptive || history.length < 2) return;
+    // Cooldown gate: wait for 3 fresh runs between adjustments.
+    if (history.length - lastAdaptiveAt.current < 3 && lastAdaptiveAt.current !== 0) return;
     const last = history[0];
     const prev = history[1];
     const last3 = history.slice(0, 3);
     const cur = useSettingsStore.getState();
     if (last.accuracy < 92 && prev.accuracy < 92) {
-      if (last.mode === "words" && cur.words !== 10) { setWords(10); if (cur.punctuation) setPunct(); }
-      else if (last.mode === "time" && cur.time !== 15) { setTime(15); if (cur.punctuation) setPunct(); }
+      if (last.mode === "words" && cur.words !== 10) { setWords(10); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = history.length; }
+      else if (last.mode === "time" && cur.time !== 15) { setTime(15); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = history.length; }
     }
     if (last3.length === 3 && last3.every((r) => r.accuracy > 97 && r.consistency > 96)) {
-      if (last.mode === "words" && cur.words === 10) setWords(25);
-      else if (last.mode === "words" && cur.words === 25) { setWords(50); setPunctOn(); }
-      else if (last.mode === "time" && cur.time === 15) setTime(30);
-      else if (last.mode === "time" && cur.time === 30) { setTime(60); setPunctOn(); }
+      if (last.mode === "words" && cur.words === 10) { setWords(25); lastAdaptiveAt.current = history.length; }
+      else if (last.mode === "words" && cur.words === 25) { setWords(50); setPunctOn(); lastAdaptiveAt.current = history.length; }
+      else if (last.mode === "time" && cur.time === 15) { setTime(30); lastAdaptiveAt.current = history.length; }
+      else if (last.mode === "time" && cur.time === 30) { setTime(60); setPunctOn(); lastAdaptiveAt.current = history.length; }
     }
   }, [history, adaptive, setWords, setTime]);
 
+  // Re-evaluate badges on load: restored history + persisted unlocks would
+  // otherwise stay locked until the next completed test.
+  useEffect(() => {
+    useBadgeStore.getState().evaluate(useHistoryStore.getState().results, useDailyStore.getState().streak);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: "var(--bg)" }}>
+    <div className="min-h-screen flex flex-col" style={{ background: "transparent" }}>
       <Header onLogoClick={restart} activeView={result ? "test" : view} onViewChange={(v) => { if (result) restart(); setView(v as never); if (v === "history") setTimeout(() => document.getElementById("footer-settings")?.scrollIntoView({ behavior: "smooth" }), 50); }} onTour={tour.replay} onProfile={() => setProfileOpen(true)} />
       {focusMode && (
         <div data-focus-exit className="fixed top-3 right-3 z-40 flex items-center gap-2 animate-[fadeIn_0.2s_ease]">
@@ -185,7 +208,8 @@ export default function App() {
         </div>
       )}
 
-      <main className="flex-1 flex flex-col items-center justify-start py-6">
+      <main className="flex-1 flex flex-col items-center justify-start py-10">
+        <Suspense fallback={<div className="px-4 py-12 text-[13px]" style={{ color: "var(--text-dim)" }} role="status">Loading view…</div>}>
         {result ? (
           <ResultView result={result} onRestart={restart} onNext={restart} />
         ) : view === "race" ? (
@@ -208,11 +232,11 @@ export default function App() {
             </div>
           </>
         )}
+        </Suspense>
       </main>
 
       <FooterSettings />
       <HealthNudge />
-      <StarPrompt />
       {!hasOnboarded && <ProfileModal mode="onboard" open onClose={() => {}} />}
       <ProfileModal mode="profile" open={profileOpen} onClose={() => setProfileOpen(false)} />
 
@@ -231,8 +255,6 @@ export default function App() {
                 Type faster. Race anyone. Own your numbers.
               </p>
               <div className="flex items-center gap-2 mt-4">
-                <span className="text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>MIT</span>
-                <span className="text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>OPEN SOURCE</span>
                 <span className="text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>v1.0.0</span>
               </div>
             </div>
@@ -265,14 +287,14 @@ export default function App() {
                 <div className="text-[10px] font-semibold tracking-widest uppercase mb-3" style={{ color: "var(--text-faint)" }}>Why typecheck</div>
                 <div className="space-y-2">
                   <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>Free forever</span>
-                  <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>Open source</span>
+                  <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>No sign-up</span>
                   <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>Works offline</span>
                 </div>
               </div>
               <div>
                 <div className="text-[10px] font-semibold tracking-widest uppercase mb-3" style={{ color: "var(--text-faint)" }}>Connect</div>
                 <div className="space-y-2">
-                  <a href="https://github.com/SarthakKrishak/Typecraft" target="_blank" rel="noreferrer" className="block text-[12px] hover:underline" style={{ color: "var(--text-dim)" }}>GitHub ↗</a>
+                  <a href="https://github.com/Sarthakkrishak" target="_blank" rel="noreferrer" className="block text-[12px] hover:underline" style={{ color: "var(--text-dim)" }}>GitHub ↗</a>
                   <a href="https://x.com/SarthakKrishak" target="_blank" rel="noreferrer" className="block text-[12px] hover:underline" style={{ color: "var(--text-dim)" }}>X / Twitter ↗</a>
                   <a href="https://linkedin.com/in/sarthakkrishak" target="_blank" rel="noreferrer" className="block text-[12px] hover:underline" style={{ color: "var(--text-dim)" }}>LinkedIn ↗</a>
                 </div>
@@ -284,16 +306,14 @@ export default function App() {
           <div className="py-4 border-t flex flex-col sm:flex-row items-center justify-between gap-3" style={{ borderColor: "var(--border)" }}>
             <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--text-dim)" }}>
               <span className="font-mono" style={{ color: "var(--text-faint)" }}>© 2026</span>
-              <a href="https://github.com/SarthakKrishak" target="_blank" rel="noreferrer" className="font-medium hover:underline" style={{ color: "var(--text-strong)" }}>Sarthak Krishak</a>
+<span>Created by</span>
+              <a href="https://github.com/Sarthakkrishak" target="_blank" rel="noreferrer" className="font-medium hover:underline" style={{ color: "var(--text-strong)" }}>Sarthak Krishak</a>
               <span style={{ color: "var(--border-strong)" }}>·</span>
-              <span>Built for speed</span>
+              <a href="https://github.com/Sarthakkrishak" target="_blank" rel="noreferrer" className="hover:underline">github.com/Sarthakkrishak</a>
             </div>
             <div className="flex items-center gap-4 text-[11px] font-mono" style={{ color: "var(--text-faint)" }}>
               <span className="hidden sm:inline-flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full" style={{ background: "#22C55E" }} /> Operational</span>
               <span className="flex items-center gap-1"><span className="kbd">Enter</span><span style={{ color: "var(--text-faint)" }}>restart</span></span>
-              <a href="https://github.com/SarthakKrishak/Typecraft" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 hover:underline" style={{ color: "var(--text-dim)" }}>
-                ★ Star on GitHub
-              </a>
             </div>
           </div>
         </div>
@@ -544,7 +564,7 @@ function AnalyticsView({ history }: { history: Result[] }) {
           </div>
           <span className="text-[11px] font-mono" style={{ color: "var(--text-faint)" }}>{history.length} total</span>
         </div>
-        <div className="max-h-[300px] overflow-auto">
+        <div tabIndex={0} className="max-h-[300px] overflow-auto">
           <table className="w-full text-[12px]">
             <thead className="sticky top-0 z-10" style={{ background: "var(--bg-muted)", color: "var(--text-faint)" }}>
               <tr className="text-[9px] tracking-widest uppercase">
@@ -592,7 +612,7 @@ function AnalyticsView({ history }: { history: Result[] }) {
               ["WPM", "(correct characters ÷ 5) ÷ (time in seconds ÷ 60)", "Counts only correctly typed characters, including spaces between correct words. This is the industry-standard net WPM — same formula Monkeytype and 10FastFingers use. Word tests end the instant you type the last letter (no trailing space); time tests clamp to the exact duration and count your in-progress word."],
               ["Raw WPM", "(every keystroke ÷ 5) ÷ (time in seconds ÷ 60)", "Counts every keystroke you made — including spaces and characters you later fixed with backspace. The gap between WPM and Raw shows how much speed you lose to errors and corrections."],
               ["Accuracy", "correct ÷ (correct + incorrect + extra + missed) × 100", "Missed characters (skipped words) count against you. Extra characters you typed beyond the target also reduce accuracy."],
-              ["Consistency", "(1 − std-dev ÷ mean) × 100 of per-second raw WPM", "Measures how even your speed was, using gross speed each second (same basis as Monkeytype). A score of 90%+ means you type at a very steady pace. Zero-speed seconds (before you start) are excluded."],
+              ["Consistency", "(1 − std-dev ÷ mean) × 100 of per-second raw WPM", "Measures how even your speed was, using gross speed each second (same basis as Monkeytype). A score of 90%+ means you type at a very steady pace. Zero-speed seconds are excluded from the calculation."],
               ["Burst", "highest single-second WPM", "Your fastest moment during the test. Compare it to your average — a big gap means you sprint and stall."],
             ].map(([name, formula, desc]) => (
               <div key={name} className="flex gap-3">

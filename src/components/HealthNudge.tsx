@@ -3,23 +3,30 @@ import { useEffect, useState } from "react";
 const POMO_KEY = "typecraft_last_break";
 const TOTAL_KEY = "typecraft_total_typing_s";
 
+function readNumber(key: string): number {
+  try {
+    const value = Number(localStorage.getItem(key));
+    return Number.isFinite(value) && value >= 0 ? value : 0;
+  } catch { return 0; }
+}
+
+function writeNumber(key: string, value: number) {
+  try { localStorage.setItem(key, String(value)); } catch { /* storage can be disabled */ }
+}
+
 export function HealthNudge() {
   const [show, setShow] = useState(false);
-  const [total, setTotal] = useState(() => {
-    try { return Number(localStorage.getItem(TOTAL_KEY) || "0"); } catch { return 0; }
-  });
+  const [total, setTotal] = useState(() => readNumber(TOTAL_KEY));
 
   useEffect(() => {
-    const onStorage = () => {
-      try { setTotal(Number(localStorage.getItem(TOTAL_KEY) || "0")); } catch {}
-    };
+    const onStorage = () => setTotal(readNumber(TOTAL_KEY));
     // track typing time via custom event from TypingArea
     const onTick = (e: Event) => {
       const detail = (e as CustomEvent).detail as { seconds: number };
       if (!detail?.seconds) return;
       setTotal((prev) => {
         const next = prev + detail.seconds;
-        try { localStorage.setItem(TOTAL_KEY, String(next)); } catch {}
+        writeNumber(TOTAL_KEY, next);
         return next;
       });
     };
@@ -27,9 +34,9 @@ export function HealthNudge() {
     window.addEventListener("storage", onStorage as never);
     // check every minute
     const iv = setInterval(() => {
-      const lastBreak = Number(localStorage.getItem(POMO_KEY) || "0");
+      const lastBreak = readNumber(POMO_KEY);
       const now = Date.now();
-      if (!lastBreak) { localStorage.setItem(POMO_KEY, String(now)); return; }
+      if (!lastBreak) { writeNumber(POMO_KEY, now); return; }
       const mins = (now - lastBreak) / 60000;
       if (mins >= 15) setShow(true);
     }, 60000);
@@ -41,7 +48,7 @@ export function HealthNudge() {
   }, []);
 
   const dismiss = (snooze: boolean) => {
-    localStorage.setItem(POMO_KEY, String(Date.now()));
+    writeNumber(POMO_KEY, Date.now());
     if (snooze) setTimeout(() => setShow(false), 300);
     else setShow(false);
   };

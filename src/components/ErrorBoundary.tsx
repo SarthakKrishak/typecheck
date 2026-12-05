@@ -29,7 +29,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
               } catch {} location.reload(); }} className="h-8 px-4 rounded-md text-[12px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>Clear local data & reload</button>
               <button onClick={() => this.setState({ hasError: false })} className="h-8 px-4 rounded-md text-[12px] font-medium" style={{ background: "var(--text-strong)", color: "var(--bg)" }}>Try again</button>
             </div>
-            <div className="text-[11px] mt-3" style={{ color: "var(--text-faint)" }}>No data left your browser. Report at github.com/SarthakKrishak/Typecheck/issues</div>
+            <div className="text-[11px] mt-3" style={{ color: "var(--text-faint)" }}>No data left your browser.</div>
           </div>
         </div>
       );

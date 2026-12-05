@@ -11,7 +11,7 @@ export function ResultView({ result, onRestart, onNext }: { result: Result; onRe
 
   const copy = () => {
     const t = `${result.wpm} WPM · ${result.accuracy}% · ${result.mode} ${result.mode === "time" ? result.time + "s" : ""} — typecheck`;
-    navigator.clipboard.writeText(t);
+    navigator.clipboard.writeText(t).catch(() => {});
   };
 
   return (

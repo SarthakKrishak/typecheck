@@ -136,11 +136,11 @@ export function Versus({
             <TapeRow label="win rate" left={meRate != null ? `${meRate}%` : "—"} right={oRate != null ? `${oRate}%` : "—"} l={meRate} r={oRate} />
             <TapeRow label={bot ? "speed" : "best wpm"} left={career.bestWpm || "—"} right={bot ? `~${botWpm}` : o?.bestWpm || "—"}
               l={career.bestWpm || undefined} r={bot ? botWpm : o?.bestWpm || undefined} />
-            <TapeRow label="trophies" left={career.trophies} right={bot ? opponent.tier?.label ?? "CPU" : o?.trophies ?? 0}
-              l={career.trophies} r={bot ? undefined : o?.trophies} />
+            <TapeRow label="trophies" left={career.trophies} right={bot && !o ? opponent.tier?.label ?? "CPU" : o?.trophies ?? 0}
+              l={career.trophies} r={o?.trophies} />
             <TapeRow label="arena" compare={false}
               left={<span className="text-base">{arenaFor(career.trophies).name}</span>}
-              right={<span className="text-base">{bot ? "House CPU" : arenaFor(o?.trophies ?? 0).name}</span>} />
+              right={<span className="text-base">{opponent.cpuArena ?? (bot ? "House CPU" : arenaFor(o?.trophies ?? 0).name)}</span>} />
             <TapeRow label="style" compare={false}
               left={<span className="text-base">{styleLabel(me.style)}</span>}
               right={<span className="text-base">{styleLabel(opponent.style)}</span>} />
@@ -156,7 +156,7 @@ export function Versus({
           name={opponent.name} color={opponent.color} style={opponent.style} catchphrase={opponent.catchphrase}
           facing={-1} side="r" corner={opponent.isBot ? "CPU CORNER" : "CHALLENGER"}
           badge={bot
-            ? <span className="a-badge" style={{ background: "#e0e7ff" }}>🤖 CPU · {opponent.tier?.label}</span>
+            ? <span className="a-badge" style={{ background: "#e0e7ff" }}>🤖 CPU · {opponent.cpuArena ?? opponent.tier?.label}</span>
             : <span className="a-badge"><TrophyIcon className="w-4 h-4" />{o?.trophies ?? 0}</span>}
           record={bot ? <>CPU</> : <>{o?.wins ?? 0}W–{oLosses}L</>}
         />

@@ -1,5 +1,5 @@
 import { getRaceHttpUrl } from "../../lib/raceUrl";
-import { ARENAS, BOT_NAMES, INK_COLORS, type FightStyle } from "../game/rules";
+import { ARENAS, BOT_NAMES, INK_COLORS, arenaCpu, type FightStyle } from "../game/rules";
 import { rng } from "../render/sketch";
 import { useArenaStore } from "../store/useArenaStore";
 
@@ -67,7 +67,8 @@ export function houseFighters(arenaId: number): LbPlayer[] {
       color: INK_COLORS[(arenaId + i) % INK_COLORS.length]!.hex,
       style: styles[i % 3]!,
       trophies, played, wins,
-      bestWpm: Math.round(28 + arenaId * 11 + r() * 14),
+      // Same speed band the arena's CPU actually fights at (see ARENA_CPU).
+      bestWpm: Math.round(arenaCpu(arenaId).wpm + (r() - 0.5) * 10),
       cpu: true,
     });
   }

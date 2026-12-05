@@ -80,6 +80,25 @@ export function nextArena(trophies: number): ArenaInfo | null {
   return ARENAS.find((a) => a.min > trophies) ?? null;
 }
 
+/**
+ * How hard the house CPU fights in each arena (index = arena id). Used when
+ * no real opponent turns up in a ranked search, so the fallback bout is as
+ * tough as the arena you've climbed to.
+ */
+export const ARENA_CPU: { wpm: number; accuracy: number }[] = [
+  { wpm: 30, accuracy: 0.9 },    // Backyard Brawl
+  { wpm: 40, accuracy: 0.92 },   // Garage Gym
+  { wpm: 50, accuracy: 0.935 },  // Street Corner
+  { wpm: 60, accuracy: 0.945 },  // Ink Dojo
+  { wpm: 72, accuracy: 0.955 },  // Steel Cage
+  { wpm: 85, accuracy: 0.965 },  // Paper Colosseum
+  { wpm: 100, accuracy: 0.975 }, // Hall of Legends
+];
+
+export function arenaCpu(arenaId: number) {
+  return ARENA_CPU[Math.max(0, Math.min(ARENA_CPU.length - 1, arenaId))]!;
+}
+
 /** Trophy change for a ranked bout. */
 export function trophyDelta(outcome: "win" | "loss" | "draw", ko: boolean): number {
   if (outcome === "win") return 30 + (ko ? 6 : 0);

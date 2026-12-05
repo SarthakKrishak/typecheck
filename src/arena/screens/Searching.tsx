@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { sfxClang } from "../lib/sfx";
+import { SEARCH_MS } from "../net/matchmaking";
 import { SoundMixer } from "../components/ui";
 
 const TIPS = [
@@ -50,13 +51,22 @@ export function SwordsLoader() {
   );
 }
 
-export function Searching({ ranked, status, onCancel }: { ranked: boolean; status: string; onCancel: () => void }) {
+export function Searching({ ranked, status, cpuAt, arenaName, onCancel, onSkip }: {
+  ranked: boolean;
+  status: string;
+  /** performance.now() time a CPU steps in, once queued for a real player. */
+  cpuAt: number | null;
+  arenaName: string;
+  onCancel: () => void;
+  onSkip: () => void;
+}) {
   const [elapsed, setElapsed] = useState(0);
+  const [now, setNow] = useState(() => performance.now());
   const [tip, setTip] = useState(() => Math.floor(Math.random() * TIPS.length));
 
   useEffect(() => {
     const t0 = performance.now();
-    const tick = window.setInterval(() => setElapsed(Math.floor((performance.now() - t0) / 1000)), 250);
+    const tick = window.setInterval(() => { const n = performance.now(); setNow(n); setElapsed(Math.floor((n - t0) / 1000)); }, 250);
     const tips = window.setInterval(() => setTip((i) => (i + 1) % TIPS.length), 3800);
     // Keep the CLANG sound in step with the CSS swing (impact at 38% of 1.3s).
     let clang = 0;
@@ -82,6 +92,18 @@ export function Searching({ ranked, status, onCancel }: { ranked: boolean; statu
       </h1>
       <p className="text-xl a-muted mt-3 min-h-[1.8em]" aria-live="polite">{status}</p>
       {ranked && <p className="a-display text-2xl mt-1">{elapsed}s</p>}
+      {ranked && cpuAt != null && (
+        <div className="mt-4 w-full max-w-sm">
+          <p className="a-muted text-lg">
+            Looking for a real player… if nobody shows up, a <b>{arenaName}</b> CPU
+            steps in in <b>{Math.max(0, Math.ceil((cpuAt - now) / 1000))}s</b>.
+          </p>
+          <div className="a-progress mt-2" aria-hidden>
+            <div style={{ width: `${Math.min(100, Math.max(0, 100 - ((cpuAt - now) / SEARCH_MS) * 100))}%` }} />
+          </div>
+          <button type="button" className="a-btn a-btn-sm a-btn-hl mt-4" onClick={onSkip}>🤖 Fight a CPU now</button>
+        </div>
+      )}
       <div className="a-sticky max-w-md mt-8 px-5 py-4 a-tilt-r">
         <div className="a-display text-lg">Coach's tip</div>
         <p key={tip} className="text-lg a-enter">{TIPS[tip]}</p>

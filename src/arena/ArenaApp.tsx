@@ -26,6 +26,8 @@ export default function ArenaApp() {
   const [screen, setScreen] = useState<Screen>(() => ({ id: location.hash === "#lobby" ? "lobby" : "home" }));
   const [status, setStatus] = useState("");
   const abortRef = useRef<AbortController | null>(null);
+  const skipRef = useRef<AbortController | null>(null);
+  const [cpuAt, setCpuAt] = useState<number | null>(null);
   const fightKey = useRef(0);
 
   useEffect(() => {
@@ -72,6 +74,9 @@ export default function ArenaApp() {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
+    const skip = new AbortController();
+    skipRef.current = skip;
+    setCpuAt(null);
     setScreen({ id: "search", ranked, tier });
     const st = useArenaStore.getState();
     const me = st.profile;
@@ -91,7 +96,9 @@ export default function ArenaApp() {
       clientId: st.clientId,
       recentWpm: st.recentWpm(),
       signal: ac.signal,
+      skip: skip.signal,
       onStatus: setStatus,
+      onQueued: (at) => { if (!ac.signal.aborted) setCpuAt(at); },
     }).then(
       (ticket) => {
         if (ac.signal.aborted) { ticket.link?.close(); return; }
@@ -103,6 +110,8 @@ export default function ArenaApp() {
       () => { /* aborted */ },
     );
   }, []);
+
+  const fightCpuNow = useCallback(() => skipRef.current?.abort(), []);
 
   const cancelSearch = useCallback(() => {
     abortRef.current?.abort();
@@ -143,7 +152,7 @@ export default function ArenaApp() {
           onPractice={(tier) => startSearch(false, tier)}
         />
       )}
-      {screen.id === "search" && <Searching ranked={screen.ranked} status={status} onCancel={cancelSearch} />}
+      {screen.id === "search" && <Searching ranked={screen.ranked} status={status} cpuAt={cpuAt} arenaName={arenaFor(career.trophies).name} onCancel={cancelSearch} onSkip={fightCpuNow} />}
       {screen.id === "versus" && (
         <Versus
           me={profile}

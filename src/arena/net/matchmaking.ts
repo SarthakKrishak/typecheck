@@ -1,6 +1,7 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
 import { COMMON_WORDS } from "../../data/words";
-import { arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, type BotTier, type FightStyle } from "../game/rules";
+import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, type BotTier, type FightStyle } from "../game/rules";
+import { houseFighters } from "./leaderboard";
 import { emptySnapshot, type Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
 
@@ -12,8 +13,10 @@ import type { FighterProfile, PublicStats } from "../store/useArenaStore";
    ═══════════════════════════════════════════════════════════════════ */
 
 export const ARENA_PROTO_V = 1;
-const CONNECT_MS = 5000;
-const SEARCH_MS = 15000;
+/** Generous enough for a host that's briefly slow to answer. */
+const CONNECT_MS = 8000;
+/** How long a ranked search waits for a real player before a CPU steps in. */
+export const SEARCH_MS = 30000;
 /** Versus card + 3-2-1 countdown before the bell. */
 export const PRE_FIGHT_MS = 7500;
 
@@ -26,6 +29,8 @@ export type Opponent = {
   isBot: boolean;
   tier?: BotTier;
   bot?: { wpm: number; accuracy: number };
+  /** Ranked fallback CPUs are house fighters of this arena. */
+  cpuArena?: string;
 };
 
 export type FightOver = { winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" };
@@ -60,24 +65,46 @@ export function fightWords(n = 240): string[] {
 
 const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]!;
 
-/** A CPU opponent. Ranked bots are tuned near the player's level. */
-export function makeBot(me: FighterProfile, opts: { tier?: BotTier; trophies: number; recentWpm: number }): Opponent {
-  let tier = opts.tier;
-  let wpm: number;
-  if (tier) {
-    wpm = tier.wpm + Math.round((Math.random() - 0.5) * 6);
-  } else {
-    const arena = arenaFor(opts.trophies);
-    const base = opts.recentWpm > 0 ? opts.recentWpm : 32 + arena.id * 9;
-    wpm = Math.round(Math.max(20, Math.min(130, base * (0.84 + Math.random() * 0.24))));
-    tier = BOT_TIERS.reduce((best, t) => (Math.abs(t.wpm - wpm) < Math.abs(best.wpm - wpm) ? t : best), BOT_TIERS[0]!);
-  }
+const CPU_LINES = ["Beep boop. Prepare to be punched.", "My keyboard has no backspace.", "I was compiled for this.", "Error 404: mercy not found.", "Typing at the speed of fight."];
+const closestTier = (wpm: number) =>
+  BOT_TIERS.reduce((best, t) => (Math.abs(t.wpm - wpm) < Math.abs(best.wpm - wpm) ? t : best), BOT_TIERS[0]!);
+
+/**
+ * Ranked fallback: one of the CPU house fighters that live in the player's
+ * arena (the same ones listed on that arena's leaderboard), fighting at that
+ * arena's strength. Climb an arena and the CPUs get faster and cleaner.
+ */
+export function makeArenaBot(me: FighterProfile, trophies: number): Opponent {
+  const arena = arenaFor(trophies);
+  const strength = arenaCpu(arena.id);
+  const house = houseFighters(arena.id);
+  const h = pick(house);
+  // Fights a touch under their listed best on average, like a real typist.
+  const wpm = Math.max(18, Math.round(h.bestWpm * (0.9 + Math.random() * 0.1)));
+  const color = h.color === me.color ? INK_COLORS.find((c) => c.hex !== me.color)!.hex : h.color;
+  return {
+    name: h.name,
+    color,
+    style: h.style,
+    catchphrase: pick(CPU_LINES),
+    stats: { played: h.played, wins: h.wins, trophies: h.trophies, bestWpm: h.bestWpm },
+    isBot: true,
+    tier: closestTier(wpm),
+    bot: { wpm, accuracy: strength.accuracy },
+    cpuArena: arena.name,
+  };
+}
+
+/** Practice CPU of a chosen difficulty tier. */
+export function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
+  const tier = opts.tier;
+  const wpm = tier.wpm + Math.round((Math.random() - 0.5) * 6);
   const colors = INK_COLORS.filter((c) => c.hex !== me.color);
   return {
     name: pick(BOT_NAMES),
     color: pick(colors).hex,
     style: pick(["boxer", "kicker", "brawler"] as const),
-    catchphrase: pick(["Beep boop. Prepare to be punched.", "My keyboard has no backspace.", "I was compiled for this.", "Error 404: mercy not found.", "Typing at the speed of fight."]),
+    catchphrase: pick(CPU_LINES),
     stats: null,
     isBot: true,
     tier,
@@ -131,12 +158,16 @@ export async function searchMatch(opts: {
   clientId: string;
   recentWpm: number;
   signal: AbortSignal;
+  /** Abort to stop waiting for a human and fight an arena CPU right away. */
+  skip?: AbortSignal;
   onStatus: (s: string) => void;
+  /** Called once queued, with the performance.now() time a CPU will step in. */
+  onQueued?: (cpuAt: number) => void;
 }): Promise<MatchTicket> {
   const { signal } = opts;
   const words = fightWords();
   const botTicket = (): MatchTicket => ({
-    opponent: makeBot(opts.me, { trophies: opts.stats.trophies, recentWpm: opts.recentWpm }),
+    opponent: makeArenaBot(opts.me, opts.stats.trophies),
     words,
     startsAt: performance.now() + PRE_FIGHT_MS,
     link: null,
@@ -165,14 +196,16 @@ export async function searchMatch(opts: {
     const finish = (fn: () => void) => { if (!done) { done = true; window.clearTimeout(giveUp); fn(); } };
     const send = (m: unknown) => { try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); } catch { /* drop */ } };
 
-    const giveUp = window.setTimeout(() => {
-      finish(() => {
-        send({ t: "mm.cancel" });
-        try { ws.close(); } catch { /* noop */ }
-        opts.onStatus("No challengers right now — a CPU steps into the ring!");
-        resolve(botTicket());
-      });
-    }, SEARCH_MS);
+    const toCpu = (msg: string) => finish(() => {
+      send({ t: "mm.cancel" });
+      try { ws.close(); } catch { /* noop */ }
+      opts.onStatus(msg);
+      resolve(botTicket());
+    });
+    const giveUp = window.setTimeout(() => toCpu("No challengers right now — a CPU steps into the ring!"), SEARCH_MS);
+    opts.onQueued?.(performance.now() + SEARCH_MS);
+    if (opts.skip?.aborted) toCpu("A CPU steps into the ring!");
+    else opts.skip?.addEventListener("abort", () => toCpu("A CPU steps into the ring!"), { once: true });
 
     signal.addEventListener("abort", () => finish(() => {
       send({ t: "mm.cancel" });
@@ -240,7 +273,7 @@ export async function searchMatch(opts: {
 /** Practice: always a CPU of the chosen tier. */
 export function practiceTicket(me: FighterProfile, tier: BotTier): MatchTicket {
   return {
-    opponent: makeBot(me, { tier, trophies: 0, recentWpm: 0 }),
+    opponent: makeBot(me, { tier }),
     words: fightWords(),
     startsAt: performance.now() + PRE_FIGHT_MS,
     link: null,

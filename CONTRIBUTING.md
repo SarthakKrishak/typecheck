@@ -1,6 +1,6 @@
-# Contributing to typecheck
+# Contributing to KeyKO
 
-Thanks for your interest in contributing. typecheck is MIT-licensed and 100% local — no backend, no tracking.
+Thanks for your interest in contributing. KeyKO is MIT-licensed and 100% local — no backend, no tracking.
 
 ## Setup
 

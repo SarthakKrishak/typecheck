@@ -8,16 +8,19 @@ import { ArenaBadge, ArenaProgress, CareerGrid, CreatorCredit, Logo, SoundMixer 
 import { warmCrowd } from "../lib/sfx";
 import { Leaderboard } from "../components/Leaderboard";
 import { submitStats } from "../net/leaderboard";
+import type { Invite } from "../ArenaApp";
 
 export function Lobby({
-  onBack, onFind, onPractice, onChallenge, invite, onAcceptInvite, onDismissInvite, notice, onDismissNotice,
+  onBack, onFind, onPractice, onChallenge, onTagTeam, invite, onAcceptInvite, onDismissInvite, notice, onDismissNotice,
 }: {
   onBack: () => void;
   onFind: () => void;
   onPractice: (tier: BotTier) => void;
   onChallenge: () => void;
-  /** Duel code when the player arrived through a friend's invite link. */
-  invite: string | null;
+  /** Open a 2v2 tag team room (invite link). */
+  onTagTeam: () => void;
+  /** Set when the player arrived through a friend's duel or tag team link. */
+  invite: Invite | null;
   onAcceptInvite: () => void;
   onDismissInvite: () => void;
   notice: string | null;
@@ -66,10 +69,14 @@ export function Lobby({
         <div className="mt-8 max-w-xl w-full a-stagger">
           {invite && (
             <div className="a-sticky p-4 mb-6 a-tilt-l" role="status">
-              <div className="a-display text-2xl">⚔ You've been challenged!</div>
-              <p className="text-lg">A friend sent you a private duel. Set your fighter below, then accept.</p>
+              <div className="a-display text-2xl">{invite.kind === "team" ? "👥 You're invited to a tag team!" : "⚔ You've been challenged!"}</div>
+              <p className="text-lg">
+                {invite.kind === "team"
+                  ? "A friend opened a 2v2 tag team room. Set your fighter below, then join."
+                  : "A friend sent you a private duel. Set your fighter below, then accept."}
+              </p>
               <div className="mt-3 flex gap-3 flex-wrap">
-                <button type="button" className="a-btn a-btn-red" onClick={() => go(onAcceptInvite)}>Accept the duel</button>
+                <button type="button" className="a-btn a-btn-red" onClick={() => go(onAcceptInvite)}>{invite.kind === "team" ? "Join the tag team" : "Accept the duel"}</button>
                 <button type="button" className="a-btn a-btn-sm a-btn-ghost" onClick={onDismissInvite}>No thanks</button>
               </div>
             </div>
@@ -178,6 +185,9 @@ export function Lobby({
             </button>
             <button type="button" className="a-btn a-btn-blue w-full" onClick={() => go(onChallenge)}>
               🤝 Challenge a friend <span className="text-sm opacity-90">(private link)</span>
+            </button>
+            <button type="button" className="a-btn a-btn-hl w-full" onClick={() => go(onTagTeam)}>
+              👥 Tag team 2v2 <span className="text-sm opacity-80">(invite friends, fill gaps with CPUs)</span>
             </button>
             <div className="a-card a-card-flat p-4">
               <div className="flex items-center justify-between gap-3 flex-wrap">

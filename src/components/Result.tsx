@@ -10,7 +10,7 @@ export function ResultView({ result, onRestart, onNext }: { result: Result; onRe
   const data = result.wpmHistory.map((w, i) => ({ s: i + 1, wpm: w, raw: result.rawHistory[i] ?? w }));
 
   const copy = () => {
-    const t = `${result.wpm} WPM · ${result.accuracy}% · ${result.mode} ${result.mode === "time" ? result.time + "s" : ""} — typecheck`;
+    const t = `${result.wpm} WPM · ${result.accuracy}% · ${result.mode} ${result.mode === "time" ? result.time + "s" : ""} — KeyKO`;
     navigator.clipboard.writeText(t).catch(() => {});
   };
 

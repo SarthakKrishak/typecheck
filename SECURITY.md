@@ -1,6 +1,6 @@
 # Security Policy
 
-typecheck runs entirely in your browser. There is no server, no database, no API to attack. Your typing data never leaves your device.
+KeyKO runs entirely in your browser. There is no server, no database, no API to attack. Your typing data never leaves your device.
 
 ## Storage
 

@@ -203,7 +203,7 @@ export function FooterSettings() {
                     const rows = history.map((r) => `${r.wpm},${r.rawWpm},${r.accuracy},${r.time},${r.mode},${r.language},${r.punctuation},${r.numbers},${r.keystrokes ?? r.correctChars + r.incorrectChars + r.extraChars},${new Date(r.timestamp).toISOString()}`).join("\n");
                     const blob = new Blob([header + rows], { type: "text/csv" });
                     const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a"); a.href = url; a.download = "typecheck-history.csv"; a.click(); URL.revokeObjectURL(url);
+                    const a = document.createElement("a"); a.href = url; a.download = "keyko-history.csv"; a.click(); URL.revokeObjectURL(url);
                   }}
                   className="text-[11px] font-medium px-2 py-1 rounded-md border"
                   style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}
@@ -284,7 +284,7 @@ export function FooterSettings() {
       </div>
 
       <div className="mt-6 text-[11px] leading-relaxed text-center" style={{ color: "var(--text-dim)" }}>
-        <span className="font-medium" style={{ color: "var(--text-strong)" }}>typecheck</span> — free forever. Built for speed.
+        <span className="font-medium" style={{ color: "var(--text-strong)" }}>KeyKO</span> — free forever. Built for speed.
       </div>
     </div>
   );

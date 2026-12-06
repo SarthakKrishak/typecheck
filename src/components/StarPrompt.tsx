@@ -48,7 +48,7 @@ export function StarPrompt() {
           </svg>
           <div>
             <div className="text-[12px] font-semibold" style={{ color: "var(--text-strong)" }}>
-              Enjoying typecheck?
+              Enjoying KeyKO?
             </div>
             <div className="text-[11px] mt-1 leading-relaxed" style={{ color: "var(--text-dim)" }}>
               It's free and open source. A star helps others find it.

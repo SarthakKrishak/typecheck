@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest a meaningful, non-forceful feature for Typecraft
+about: Suggest a meaningful, non-forceful feature for KeyKO
 title: "[feat] "
 labels: enhancement
 ---
@@ -12,7 +12,7 @@ Explain why it helps typing, learning, or privacy — not just gamification.
 Keep `localStorage only`, no backend. How would it work in `TestConfig`/`TypingArea`/`Race`?
 
 **Alternatives**
-What does Monkeytype/Keybr do, and why is this better for Typecraft?
+What does Monkeytype/Keybr do, and why is this better for KeyKO?
 
 **Additional**
 Would you be willing to PR with `npm run lint` passing?

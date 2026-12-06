@@ -6,15 +6,15 @@ import { previewChannel } from "../lib/sfx";
 export function Logo({ onClick, size = "md" }: { onClick?: () => void; size?: "md" | "lg" }) {
   const cls = size === "lg" ? "text-3xl" : "text-2xl";
   const body = (
-    <span className={`a-display ${cls} inline-flex items-center gap-2 select-none`}>
-      <SwordsIcon className="w-8 h-8 -rotate-6" />
+    <span className={`a-display ${cls} inline-flex items-center gap-2.5 select-none`}>
+      <BrandMark className="w-9 h-9 -rotate-6 shrink-0" />
       <span>
-        TYPECHECK <span className="text-[var(--red)]">ARENA</span>
+        KEY<span className="text-[var(--red)]">KO</span>
       </span>
     </span>
   );
   return onClick ? (
-    <button type="button" onClick={onClick} className="bg-transparent border-0 p-0" aria-label="Typecheck Arena home">
+    <button type="button" onClick={onClick} className="bg-transparent border-0 p-0" aria-label="KeyKO home">
       {body}
     </button>
   ) : body;
@@ -97,14 +97,32 @@ export function PublicStatsGrid({ stats }: { stats: PublicStats }) {
 
 const ink = { fill: "none", stroke: "currentColor", strokeWidth: 2.4, strokeLinecap: "round", strokeLinejoin: "round" } as const;
 
-export function SwordsIcon({ className }: { className?: string }) {
+/**
+ * The brand mark: a keycap with crossed swords (type → fight). Same artwork as
+ * public/favicon.svg and every app icon rendered from it; keep them in sync.
+ */
+export function BrandMark({ className }: { className?: string }) {
+  const sword = (rot: number, fill: string, halo: boolean) => (
+    <g transform={`translate(29.5 27) rotate(${rot})`}>
+      {halo && <path d={BLADE} fill="#fbf7ee" stroke="#fbf7ee" strokeWidth="6" strokeLinejoin="round" />}
+      <path d={BLADE} fill={fill} stroke="#1b1b1f" strokeWidth="1.6" strokeLinejoin="round" />
+      <rect x="-8" y="11" width="16" height="4.4" rx="2.2" fill="#1b1b1f" />
+      <rect x="-2" y="15" width="4" height="6.5" fill="#1b1b1f" />
+      <circle cy="23.6" r="3" fill="#ffe45c" stroke="#1b1b1f" strokeWidth="1.8" />
+    </g>
+  );
   return (
-    <svg viewBox="0 0 48 48" className={className} aria-hidden>
-      <path {...ink} d="M8 6 L30 30 M6 9 L9 6 M26 34 L34 26 M30 30 L38 40 M36 42 L42 36" />
-      <path {...ink} d="M40 6 L18 30 M42 9 L39 6 M22 34 L14 26 M18 30 L10 40 M12 42 L6 36" stroke="#e63946" />
+    <svg viewBox="0 0 64 64" className={className} aria-hidden>
+      <rect x="7" y="8" width="54" height="53" rx="13" fill="#1b1b1f" />
+      <rect x="3" y="3" width="53" height="53" rx="13" fill="#fbf7ee" stroke="#1b1b1f" strokeWidth="4" />
+      <path d={SPARK} fill="#ffe45c" stroke="#1b1b1f" strokeWidth="1.4" strokeLinejoin="round" />
+      {sword(-45, "#1b1b1f", false)}
+      {sword(45, "#e63946", true)}
     </svg>
   );
 }
+const BLADE = "M0-23L3-18V11H-3V-18Z";
+const SPARK = "M29.5 12.5L32 21L39.8 16.7L35.5 24.5L44 27L35.5 29.5L39.8 37.3L32 33L29.5 41.5L27 33L19.2 37.3L23.5 29.5L15 27L23.5 24.5L19.2 16.7L27 21Z";
 
 export function TrophyIcon({ className }: { className?: string }) {
   return (

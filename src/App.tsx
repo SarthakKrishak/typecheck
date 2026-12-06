@@ -248,8 +248,8 @@ export default function App() {
             {/* Brand */}
             <div className="max-w-[280px]">
               <div className="flex items-center gap-2.5">
-                <img src="/logo.png" alt="typecheck logo" width={22} height={22} className="w-[22px] h-[22px] rounded-[5px] object-cover" />
-                <span className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--text-strong)" }}>typecheck</span>
+                <img src="/logo.png" alt="KeyKO logo" width={22} height={22} className="w-[22px] h-[22px] rounded-[5px] object-cover" />
+                <span className="text-[14px] font-semibold tracking-tight" style={{ color: "var(--text-strong)" }}>KeyKO</span>
               </div>
               <p className="text-[12px] mt-3 leading-relaxed" style={{ color: "var(--text-dim)" }}>
                 Type faster. Race anyone. Own your numbers.
@@ -284,7 +284,7 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] font-semibold tracking-widest uppercase mb-3" style={{ color: "var(--text-faint)" }}>Why typecheck</div>
+                <div className="text-[10px] font-semibold tracking-widest uppercase mb-3" style={{ color: "var(--text-faint)" }}>Why KeyKO</div>
                 <div className="space-y-2">
                   <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>Free forever</span>
                   <span className="block text-[12px]" style={{ color: "var(--text-dim)" }}>No sign-up</span>

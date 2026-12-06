@@ -4,7 +4,7 @@ import { useHistoryStore } from "../store/useHistoryStore";
 import { useDailyStore } from "../store/useDailyStore";
 import { useProfileStore } from "../store/useProfileStore";
 
-// Typecheck Wrapped — exact FIFA FUT card replica
+// KeyKO Wrapped — exact FIFA FUT card replica
 // Rating = BEST WPM. Tiers: BRONZE <45 | SILVER 45+ | GOLD 65+ | TOTY 85+ | ICON 100+
 
 interface Tier {
@@ -316,8 +316,8 @@ export function Wrapped() {
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }}
               />
               <div className="flex gap-2 ml-auto">
-                <button onClick={() => { const cv = canvasRef.current; if (!cv) return; const a = document.createElement("a"); a.download = `typecheck-fut-${Date.now()}.png`; a.href = cv.toDataURL("image/png"); a.click(); }} className="h-7 px-3 rounded-md text-[11px] font-semibold" style={{ background: "var(--text-strong)", color: "var(--bg)" }}>Save PNG</button>
-                <button onClick={() => { const dd = { best: Math.max(...history.map((run) => run.wpm), 0) }; navigator.clipboard.writeText(`${dd.best} WPM — my typecheck FUT card`).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }} className="h-7 px-3 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>{copied ? "Copied" : "Share"}</button>
+                <button onClick={() => { const cv = canvasRef.current; if (!cv) return; const a = document.createElement("a"); a.download = `keyko-fut-${Date.now()}.png`; a.href = cv.toDataURL("image/png"); a.click(); }} className="h-7 px-3 rounded-md text-[11px] font-semibold" style={{ background: "var(--text-strong)", color: "var(--bg)" }}>Save PNG</button>
+                <button onClick={() => { const dd = { best: Math.max(...history.map((run) => run.wpm), 0) }; navigator.clipboard.writeText(`${dd.best} WPM — my KeyKO FUT card`).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }} className="h-7 px-3 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>{copied ? "Copied" : "Share"}</button>
                 <button onClick={() => setOpen(false)} className="h-7 w-7 rounded-md border text-[12px]" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>×</button>
               </div>
             </div>

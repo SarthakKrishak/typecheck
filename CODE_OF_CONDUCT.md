@@ -1,7 +1,7 @@
-# Code of Conduct — Typecheck
+# Code of Conduct — KeyKO
 
 ## Our Pledge
-We pledge to make participation in Typecheck a harassment-free experience for everyone, regardless of age, body size, disability, ethnicity, gender, experience, nationality, race, religion, or sexual identity.
+We pledge to make participation in KeyKO a harassment-free experience for everyone, regardless of age, body size, disability, ethnicity, gender, experience, nationality, race, religion, or sexual identity.
 
 ## Our Standards
 - Be respectful, welcoming, and patient.

@@ -36,7 +36,7 @@ export function DailyChallenge({ onStart, active, doneResult }: { onStart: (word
   }, [seedDay]);
 
   const share = (wpm: number, acc: number) => {
-    navigator.clipboard.writeText(`DAY ${daily.streak} — ${wpm} WPM at ${acc}% on today's typecheck challenge`).catch(() => {});
+    navigator.clipboard.writeText(`DAY ${daily.streak} — ${wpm} WPM at ${acc}% on today's KeyKO challenge`).catch(() => {});
   };
 
   return (

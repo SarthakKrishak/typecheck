@@ -59,7 +59,7 @@ export const useHistoryStore = create<HistoryState>()(
       },
     }),
     { name: "typing-history-v2", version: 2,
-      // NOTE: storage key is legacy ("typing-history"); brand is "typecheck".
+      // NOTE: storage key is legacy ("typing-history"); brand is "KeyKO".
       // Keys are intentionally NOT renamed to avoid wiping existing users.
       merge: (persisted, current) => {
         const p = persisted as Partial<HistoryState>;

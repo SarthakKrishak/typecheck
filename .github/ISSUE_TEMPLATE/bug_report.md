@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something not working in Typecraft
+about: Something not working in KeyKO
 title: "[bug] "
 labels: bug
 ---

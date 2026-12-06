@@ -1,6 +1,22 @@
 # Changelog
 
-All notable changes to typecheck are documented here.
+All notable changes to KeyKO (formerly Typecheck) are documented here.
+
+## [1.1.0] — 2026-12-06
+
+### Added
+- Tag team 2v2: invite link (`?team=CODE`), Red/Blue corners, switch teams,
+  pick who fights first, fill empty slots with server-run CPUs. Bout 1 is each
+  team's top fighter, then the second pair tags in; partners wait at ringside
+  and everyone watches the live bout. Most bouts wins; 1–1 goes to total damage.
+- Name plates over every fighter (and tag partners) in the ring.
+
+### Changed
+- Renamed to **KeyKO** (formerly Typecheck Arena). Saved progress is kept.
+- New brand mark (keycap + crossed swords) and a complete icon set: favicon.ico,
+  SVG, PNG, Apple touch icon, PWA any + maskable icons, cache-busted links.
+- New social preview image (og-image.jpg, 194 KB).
+- Crowd signs are bigger, brighter, always held up and cheer fighters by name.
 
 ## [1.0.0] — 2026
 

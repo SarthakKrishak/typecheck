@@ -79,7 +79,7 @@ export function ProfileModal({ mode, open, onClose }: {
             <Avatar name={draftName || "?"} avatarId={draftAvatar} size={56} />
           </div>
           <div className="text-[15px] font-semibold" style={{ color: "var(--text-strong)" }}>
-            {onboard ? "Welcome to typecheck 👋" : profile.name || "Your profile"}
+            {onboard ? "Welcome to KeyKO 👋" : profile.name || "Your profile"}
           </div>
           <div className="text-[11px] mt-0.5" style={{ color: "var(--text-dim)" }}>
             {onboard ? "Pick a nickname — it shows in races, standings and your card." : "This identity shows everywhere — races, standings, your card."}

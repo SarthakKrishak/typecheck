@@ -8,7 +8,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 
     <!-- Primary SEO -->
-    <title>Typecheck Arena: Type to Fight | Stickman Typing Battles</title>
+    <title>KeyKO: Type to Fight | Stickman Typing Battles</title>
     <meta name="description" content="A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble. Climb 7 arenas, fight real opponents or CPU. Free, no sign-up." />
     <meta name="keywords" content="typing test, free typing test, wpm test, words per minute, typing speed test, online typing test, typing practice, typing race, touch typing, learn typing, typing skills, cwpm, kpm, data entry test, 10fastfingers alternative, monkeytype alternative" />
     <meta name="author" content="Sarthak Krishak" />
@@ -16,11 +16,13 @@
     <meta name="googlebot" content="index, follow" />
     <link rel="canonical" href="https://typecheckin.vercel.app/" />
 
-    <!-- Icons -->
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <!-- Icons (bump ?v= whenever the artwork changes: browsers cache favicons hard) -->
+    <link rel="icon" href="/favicon.ico?v=2" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v=2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
+    <!-- The web app manifest link is injected by vite-plugin-pwa at build time. -->
+
 
     <!-- Performance -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -34,30 +36,32 @@
 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Typecheck Arena" />
+    <meta property="og:site_name" content="KeyKO" />
     <meta property="og:url" content="https://typecheckin.vercel.app/" />
-    <meta property="og:title" content="Typecheck Arena: Type to Fight" />
+    <meta property="og:title" content="KeyKO: Type to Fight" />
     <meta property="og:description" content="A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble. No sign-up required." />
-    <meta property="og:image" content="https://typecheckin.vercel.app/og-image.png" />
+    <meta property="og:image" content="https://typecheckin.vercel.app/og-image.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="KeyKO: two hand-drawn stickmen boxing in a packed arena. Type to fight." />
     <meta property="og:locale" content="en_US" />
 
     <!-- Twitter -->
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:site" content="@SarthakKrishak" />
     <meta name="twitter:creator" content="@SarthakKrishak" />
-    <meta name="twitter:title" content="Typecheck Arena: Type to Fight" />
-    <meta name="twitter:description" content="Measure your WPM, race friends in real time, track progress. Free, no sign-up." />
-    <meta name="twitter:image" content="https://typecheckin.vercel.app/og-image.png" />
+    <meta name="twitter:title" content="KeyKO: Type to Fight" />
+    <meta name="twitter:description" content="A hand-drawn stickman fighting game powered by your typing. Duel friends or go tag team 2v2. Free, no sign-up." />
+    <meta name="twitter:image" content="https://typecheckin.vercel.app/og-image.jpg" />
 
     <!-- Structured Data: WebApplication -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebApplication",
-      "name": "Typecheck",
-      "alternateName": "Typecheck Typing Test",
+      "name": "KeyKO",
+      "alternateName": "KeyKO: Type to Fight",
       "url": "https://typecheckin.vercel.app/",
       "description": "A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble.",
       "applicationCategory": "EducationalApplication",
@@ -97,8 +101,8 @@
         },
         {
           "@type": "Question",
-          "name": "Is Typecheck free?",
-          "acceptedAnswer": { "@type": "Answer", "text": "Yes, Typecheck is completely free. There are no ads, no login required, and no premium features behind a paywall." }
+          "name": "Is KeyKO free?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes, KeyKO is completely free. There are no ads, no login required, and no premium features behind a paywall." }
         }
       ]
     }
@@ -106,7 +110,7 @@
   </head>
   <body>
     <div id="root"></div>
-    <noscript>Typecheck needs JavaScript to run. Please enable it to use the typing test.</noscript>
+    <noscript>KeyKO needs JavaScript to run. Please enable it to play.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

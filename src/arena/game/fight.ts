@@ -142,22 +142,33 @@ export class FightEngine {
 
   /** Apply the opponent's latest cumulative snapshot. */
   applyOpp(s: Snapshot) {
-    if (s.seq <= this.opp.seq && s.seq !== 0) return;
-    const prev = this.opp;
-    this.opp = { ...s, dealt: Math.max(prev.dealt, s.dealt), self: Math.max(prev.self, s.self) };
+    this.applySide("R", s);
+  }
+
+  /**
+   * Apply a remote snapshot for either side. Side L is only ever remote when
+   * spectating (a tag-team partner's bout); otherwise L is typed locally.
+   */
+  applySide(side: Side, s: Snapshot) {
+    const cur = side === "L" ? this.me : this.opp;
+    if (s.seq <= cur.seq && s.seq !== 0) return;
+    const next = { ...s, dealt: Math.max(cur.dealt, s.dealt), self: Math.max(cur.self, s.self) };
+    if (side === "L") { this.me = next; this.maxCombo = Math.max(this.maxCombo, next.combo); }
+    else this.opp = next;
     if (this.outcome) { this.ev.change(); return; }
-    const dDealt = this.opp.dealt - prev.dealt;
-    const dSelf = this.opp.self - prev.self;
+    const other: Side = side === "L" ? "R" : "L";
+    const dDealt = next.dealt - cur.dealt;
+    const dSelf = next.self - cur.self;
     if (dDealt > 0 && !this.localKo) {
       const kind: AttackKind = s.act && s.act !== "miss" ? s.act : "jab";
-      const ko = this.hpL <= 0;
-      if (ko) this.localKo = "L";
-      this.ev.attack("R", kind, dDealt, s.heavy, ko);
+      const ko = (other === "L" ? this.hpL : this.hpR) <= 0;
+      if (ko) this.localKo = other;
+      this.ev.attack(side, kind, dDealt, s.heavy, ko);
     }
     if (dSelf > 0 && !this.localKo) {
-      const ko = this.hpR <= 0;
-      if (ko) this.localKo = "R";
-      this.ev.stumble("R", dSelf, ko);
+      const ko = (side === "L" ? this.hpL : this.hpR) <= 0;
+      if (ko) this.localKo = side;
+      this.ev.stumble(side, dSelf, ko);
     }
     this.ev.change();
   }

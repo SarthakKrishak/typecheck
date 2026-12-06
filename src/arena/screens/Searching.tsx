@@ -68,7 +68,7 @@ function DuelInvite({ code }: { code: string }) {
         <input id="duel-link" className="a-input !text-base flex-1 min-w-0" readOnly value={link} onFocus={(e) => e.currentTarget.select()} aria-label="Invite link" />
         <button type="button" className="a-btn a-btn-sm a-btn-hl" onClick={copy}>{copied ? "Copied!" : "Copy link"}</button>
         {canShare && (
-          <button type="button" className="a-btn a-btn-sm" onClick={() => navigator.share({ title: "Typecheck Arena duel", text: "I challenge you to a typing fight!", url: link }).catch(() => {})}>
+          <button type="button" className="a-btn a-btn-sm" onClick={() => navigator.share({ title: "KeyKO duel", text: "I challenge you to a typing fight!", url: link }).catch(() => {})}>
             Share
           </button>
         )}

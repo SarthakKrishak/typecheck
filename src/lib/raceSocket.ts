@@ -10,7 +10,7 @@ import {
 } from "./raceNet";
 
 /* ═══════════════════════════════════════════════════════════════════
-   raceSocket — WebSocket transport for Typecheck races.
+   raceSocket — WebSocket transport for KeyKO races.
    Primary path: a tiny authoritative relay (server/race-server.mjs).
    One plain WebSocket per client, no NAT traversal, works for all users
    on any network. Falls back to PeerJS P2P when the relay is unreachable.

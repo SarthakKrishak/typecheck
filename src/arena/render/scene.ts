@@ -41,6 +41,10 @@ type Fx =
   | { k: "confetti"; x: number; y: number; vx: number; vy: number; t0: number; dur: number; color: string; spin: number };
 
 const SIGNS = ["KO!", "TYPE!", "WPM!", "GO!", "100+", "ASDF", "QWERTY", "CTRL+Z", "♥", "NO TYPOS", "JKL;", "FASTER!", "SPACEBAR!", "HOME ROW"];
+/** Bright poster boards so signs read against the dark, hazy stands. */
+const SIGN_BOARDS = ["#fffdf2", "#ffe45c", "#ffd1dc", "#cdeefe", "#d9f99d"];
+const SIGN_INKS = [MARKER_RED, INK, "#1d4ed8", "#7e22ce"];
+type SignMark = { x: number; y: number; s: number; label: string; board: string; ink: string; rot: number };
 const SHIRTS = ["#b9a68a", "#8fa5bb", "#b97f7f", "#97b08f", "#cdb76c", "#a593bd", "#7f8b96", "#cc9670", "#6f7c86", "#d8cdb8", "#5f6b5a", "#9c6b5a", "#e0e0d8", "#3f4a5a"];
 const SKINS = ["#f2d5bd", "#e5bb98", "#cf9e78", "#a9744f", "#835438", "#f5dfcc"];
 const HAIRS = ["#2b2622", "#4a3627", "#6b4a2f", "#a0784f", "#c9b27a", "#7a7a7a", "#1c1c1c"];
@@ -64,8 +68,20 @@ const BACK_ROPES = [24, 48, 72];
 const FRONT_ROPES = [28, 57, 86];
 const ROPE_COLORS = [MARKER_RED, "#f4f1ea", "#1d4ed8"];
 const STAND_ROWS = [128, 152, 178, 206, 236, 268, 302];
+// Tag team: the waiting partner stands on the floor beside their corner.
+const BENCH_X = 64;
+const BENCH_GROUND = 478;
+const BENCH_SCALE = 1.22;
 
 export type ImpactInfo = { by: Side; kind: AttackKind; dmg: number; heavy: boolean; ko: boolean };
+
+/** A pre-rendered label (name plate) at device resolution. */
+type Sprite = { c: HTMLCanvasElement; w: number; h: number };
+const PLATE_FONT = "'Permanent Marker', 'Patrick Hand', cursive";
+
+function fontsReady(): boolean {
+  try { return document.fonts?.check?.(`16px ${PLATE_FONT}`) ?? true; } catch { return true; }
+}
 
 function mix(a: string, b: string, k: number): string {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
@@ -125,6 +141,14 @@ export class ArenaScene implements Scene {
   private koBanner: { t0: number; label: string } | null = null;
   private back = makeLayer();
   private front = makeLayer();
+  /** Name plates over the fighters ("" = none). */
+  private names: Record<Side, string> = { L: "", R: "" };
+  /** Tag team: the partner waiting outside the ring on each side. */
+  private bench: Record<Side, { f: Fighter; name: string } | null> = { L: null, R: null };
+  private sprites = new Map<string, Sprite>();
+  private spriteK = 0;
+  /** While painting the stands, signs are collected here and drawn after the haze. */
+  private signSink: SignMark[] | null = null;
 
   constructor(opts: { leftColor?: string; rightColor?: string; crowd?: "full" | "light" } = {}) {
     this.left = new Fighter({ facing: 1, homeX: W / 2 - 66, scale: 1.78, color: opts.leftColor ?? "#e63946", seed: 3 });
@@ -136,22 +160,49 @@ export class ArenaScene implements Scene {
   other(side: Side): Side { return side === "L" ? "R" : "L"; }
   setStyles(l: FightStyle, r: FightStyle) { this.left.style = l; this.right.style = r; }
 
+  /** Name plates above the two fighters; fans also wave "GO <NAME>!" signs. */
+  setNames(l: string, r: string) {
+    this.names = { L: l.trim(), R: r.trim() };
+  }
+
+  /** Tag team: put (or clear) a waiting partner at ringside on one side. */
+  setBench(side: Side, p: { name: string; color: string; style: FightStyle } | null) {
+    if (!p) this.bench[side] = null;
+    else {
+      const f = new Fighter({
+        facing: side === "L" ? 1 : -1, homeX: side === "L" ? BENCH_X : W - BENCH_X,
+        scale: BENCH_SCALE, color: p.color, seed: side === "L" ? 23 : 29,
+      });
+      f.style = p.style;
+      f.sport = this.sport;
+      this.bench[side] = { f, name: p.name.trim() };
+    }
+    this.repaint(); // ringside fans make room for the partner
+  }
+
+  private repaint() {
+    if (this.back) { this.back.ready = false; this.back.job = null; }
+    if (this.front) { this.front.ready = false; this.front.job = null; }
+  }
+
   setSport(sport: Sport) {
     this.sport = sport;
     this.left.sport = this.right.sport = sport;
+    for (const b of [this.bench.L, this.bench.R]) if (b) { b.f.sport = sport; b.f.reset(); }
     const gap = sport === "fencing" ? 112 : 66;
     this.left.homeX = W / 2 - gap;
     this.right.homeX = W / 2 + gap;
     this.left.reset();
     this.right.reset();
     // Repaint the venue from scratch on the next frame.
-    if (this.back) { this.back.ready = false; this.back.job = null; }
-    if (this.front) { this.front.ready = false; this.front.job = null; }
+    this.repaint();
   }
 
   reset() {
     this.left.reset();
     this.right.reset();
+    this.bench.L?.f.reset();
+    this.bench.R?.f.reset();
     this.fx = [];
     this.timers = [];
     this.koBanner = null;
@@ -171,7 +222,9 @@ export class ArenaScene implements Scene {
       const haze = o.kind === "seat" ? 0.15 + depth * 0.45 : o.kind === "front" ? 0 : 0.08;
       const team: Side | null = r() < 0.3 ? (o.x < W / 2 ? "L" : "R") : null;
       const special = r();
-      const mode: Mode = special < 0.07 ? "sign" : special < 0.11 ? "phone" : special < 0.13 ? "finger" : pick(modes);
+      // Signs cluster in the nearer (bigger, more readable) rows.
+      const signP = o.kind === "seat" ? (o.tier >= 3 ? 0.09 : 0.045) : 0.07;
+      const mode: Mode = special < signP ? "sign" : special < signP + 0.04 ? "phone" : special < signP + 0.06 ? "finger" : pick(modes);
       return {
         phase: r() * 10, eager: r(), mode, sign: pick(SIGNS), team, seed: Math.floor(r() * 1e6),
         shirt: mix(pick(SHIRTS), HAZE, haze), skin: mix(pick(SKINS), HAZE, haze * 0.8),
@@ -224,6 +277,7 @@ export class ArenaScene implements Scene {
       if (def.down) return;
       const at = def.target(GROUND, kind !== "kick");
       const big = kind === "special" || !!opts.ko;
+      this.benchReact(by, big ? 2 : heavy ? 1 : 0, !!opts.ko);
       if (opts.ko) {
         def.knockOut();
         this.after(700, () => atk.celebrate());
@@ -263,6 +317,7 @@ export class ArenaScene implements Scene {
     if (opts.ko) {
       f.knockOut();
       this.after(700, () => this.fighter(this.other(by)).celebrate());
+      this.benchReact(this.other(by), 2, true);
       this.knockoutParty(this.other(by));
     } else {
       f.play(CLIPS.stumble!);
@@ -284,10 +339,28 @@ export class ArenaScene implements Scene {
     f.play(CLIPS.flinch!);
   }
 
+  /**
+   * Tag partners react to their teammate's blows: a fist pump on big hits,
+   * a wince when their own partner takes one, a celebration on the K.O.
+   */
+  private benchReact(by: Side, size: 0 | 1 | 2, ko: boolean) {
+    const mate = this.bench[by]?.f;
+    const rival = this.bench[this.other(by)]?.f;
+    if (ko) {
+      if (mate) this.after(700, () => mate.celebrate());
+      rival?.setExpression("hurt", Infinity);
+      return;
+    }
+    if (size === 0) return;
+    if (mate && !mate.busy) { mate.play(CLIPS.uppercut!); mate.setExpression("happy", 700); }
+    rival?.setExpression("hurt", size === 2 ? 900 : 500);
+  }
+
   decision(winner: Side | null) {
     if (winner) {
       this.fighter(winner).celebrate();
       this.fighter(this.other(winner)).setExpression("hurt", Infinity);
+      this.benchReact(winner, 2, true);
       this.knockoutParty(winner, "WINNER!");
     } else {
       this.koBanner = { t0: this.now, label: "DRAW!" };
@@ -322,6 +395,8 @@ export class ArenaScene implements Scene {
     }
     this.left.update(dt, t);
     this.right.update(dt, t);
+    this.bench.L?.f.update(dt, t);
+    this.bench.R?.f.update(dt, t);
     this.excitement = Math.max(0.12, this.excitement - dt * 0.00018);
     this.shake *= Math.pow(0.86, dt / 16);
     this.flashChance = Math.max(0, this.flashChance - dt * 0.004);
@@ -343,12 +418,81 @@ export class ArenaScene implements Scene {
     if (this.shake > 0.3) ctx.translate((Math.random() - 0.5) * this.shake, (Math.random() - 0.5) * this.shake);
     if (this.back) ctx.drawImage(this.back.show, 0, 0, W, H);
     else for (const _ of this.paintBackGen(pen, t)) { /* no offscreen: paint inline */ }
+    this.bench.L?.f.draw(pen, BENCH_GROUND, t);
+    this.bench.R?.f.draw(pen, BENCH_GROUND, t);
     const lFront = this.left.busy && !this.right.busy;
     for (const fi of lFront ? [this.right, this.left] : [this.left, this.right]) fi.draw(pen, GROUND, t);
     if (this.front) ctx.drawImage(this.front.show, 0, 0, W, H);
     else for (const _ of this.paintFrontGen(pen, t)) { /* no offscreen: paint inline */ }
+    this.drawPlates(pen, k);
     this.drawFx(pen);
     ctx.restore();
+  }
+
+  /* ── Name plates ─────────────────────────────────────────── */
+
+  private drawPlates(pen: Pen, k: number) {
+    if (k !== this.spriteK) { this.sprites.clear(); this.spriteK = k; }
+    const ready = fontsReady();
+    for (const side of ["L", "R"] as const) {
+      const f = this.fighter(side);
+      if (this.names[side]) {
+        const h = f.target(GROUND, true);
+        this.plate(pen, this.names[side], f.color, h.x, h.y - 11 * f.scale - 15, 15, ready, k);
+      }
+      const b = this.bench[side];
+      if (b?.name) {
+        const h = b.f.target(BENCH_GROUND, true);
+        this.plate(pen, b.name, b.f.color, h.x, h.y - 11 * b.f.scale - 13, 13, ready, k);
+      }
+    }
+  }
+
+  /** A paper name plate with an ink-coloured dot; cached as a sprite once fonts are in. */
+  private plate(pen: Pen, label: string, color: string, x: number, y: number, size: number, ready: boolean, k: number) {
+    const { ctx } = pen;
+    const key = `${label}|${color}|${size}`;
+    let sp = ready ? this.sprites.get(key) : undefined;
+    if (!sp) {
+      ctx.save();
+      ctx.font = `${size}px ${PLATE_FONT}`;
+      const tw = ctx.measureText(label).width;
+      ctx.restore();
+      const dot = size * 0.32;
+      const w = Math.ceil(tw + dot * 2 + 18), h = Math.ceil(size + 11);
+      const paint = (c: CanvasRenderingContext2D) => {
+        c.fillStyle = "#fffdf7";
+        c.strokeStyle = INK;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.roundRect(1.5, 1.5, w - 3, h - 3, 6);
+        c.fill();
+        c.stroke();
+        c.fillStyle = color;
+        c.beginPath(); c.arc(7 + dot, h / 2, dot, 0, Math.PI * 2); c.fill();
+        c.lineWidth = 1.2; c.stroke();
+        c.font = `${size}px ${PLATE_FONT}`;
+        c.textAlign = "left";
+        c.textBaseline = "middle";
+        c.fillStyle = color;
+        c.fillText(label, 11 + dot * 2, h / 2 + 1);
+      };
+      if (ready && typeof document !== "undefined") {
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.ceil(w * k));
+        c.height = Math.max(1, Math.ceil(h * k));
+        const cx = c.getContext("2d");
+        if (cx) { cx.setTransform(k, 0, 0, k, 0, 0); paint(cx); sp = { c, w, h }; this.sprites.set(key, sp); }
+      }
+      if (!sp) {
+        // Web font still loading: draw directly (not cached) this frame.
+        const px = Math.max(w / 2 + 4, Math.min(W - w / 2 - 4, x));
+        ctx.save(); ctx.translate(px - w / 2, y - h / 2); paint(ctx); ctx.restore();
+        return;
+      }
+    }
+    const px = Math.max(sp.w / 2 + 4, Math.min(W - sp.w / 2 - 4, x));
+    ctx.drawImage(sp.c, px - sp.w / 2, y - sp.h / 2, sp.w, sp.h);
   }
 
   /** Advance the layer painters within this frame's time budget. */
@@ -444,11 +588,16 @@ export class ArenaScene implements Scene {
     else if (this.sport === "kungfu") this.paintDojoBack(pen);
     else this.paintPisteBack(pen);
     yield;
-    for (const f of this.standers) this.drawStanding(pen, f, t);
+    for (const f of this.standers) if (!this.benched(f)) this.drawStanding(pen, f, t);
   }
+
+  /** Ringside fans step aside where a tag partner is standing. */
+  private benched(f: Fan) { return !!(f.team && this.bench[f.team]); }
 
   private *paintStandsGen(pen: Pen, t: number): Generator<void> {
     const { ctx } = pen;
+    const signs: SignMark[] = [];
+    this.signSink = signs;
     for (let tier = 0; tier < STAND_ROWS.length; tier++) {
       const y = STAND_ROWS[tier]!;
       const s = 0.27 + tier * 0.062;
@@ -486,6 +635,9 @@ export class ArenaScene implements Scene {
     hz.addColorStop(1, "rgba(251,247,238,0.42)");
     ctx.fillStyle = hz;
     ctx.fillRect(0, 200, W, 180);
+    // Signs go up after the haze so they stay bright and readable.
+    this.signSink = null;
+    for (const m of signs) this.paintSign(pen, m);
 
     // Ringside: a wall of LED advertising boards, then the arena floor.
     const wy = 321;
@@ -500,9 +652,41 @@ export class ArenaScene implements Scene {
       text(pen, ads[(i + shift) % ads.length]!, x + 66, wy + 15.5, { size: 12, color: leds[(i + shift) % leds.length]! });
     }
     line(pen, 0, wy, W, wy, 9450, { width: 1.6, color: "#141310", passes: 1 });
+    // Arena floor, down to the barricade (the ring/stage front covers the middle).
+    const floorBot = 482;
     ctx.fillStyle = "#bdb5a4";
-    ctx.fillRect(0, wy + 30, W, MAT_FRONT_Y - wy - 30);
-    hatch(pen, 0, wy + 30, W, MAT_FRONT_Y - wy - 30, 8, 9460, { alpha: 0.22 });
+    ctx.fillRect(0, wy + 30, W, floorBot - wy - 30);
+    hatch(pen, 0, wy + 30, W, floorBot - wy - 30, 8, 9460, { alpha: 0.22 });
+  }
+
+  /** A fan's poster: bright board, thick ink edge, bold marker lettering. */
+  private paintSign(pen: Pen, m: SignMark) {
+    const { ctx } = pen;
+    const fs = Math.max(9, 16 * m.s);
+    ctx.save();
+    ctx.font = `${fs}px ${PLATE_FONT}`;
+    const sw = ctx.measureText(m.label).width + fs * 0.9, sh = fs * 1.45;
+    ctx.translate(m.x, m.y - sh / 2);
+    ctx.rotate(m.rot);
+    ctx.fillStyle = "rgba(20,18,15,0.35)";
+    ctx.fillRect(-sw / 2 + 2, -sh / 2 + 2, sw, sh);
+    ctx.fillStyle = m.board;
+    ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(1.2, 2.2 * m.s);
+    ctx.strokeRect(-sw / 2, -sh / 2, sw, sh);
+    ctx.fillStyle = m.ink;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(m.label, 0, fs * 0.06);
+    ctx.restore();
+  }
+
+  /** Fans of a named fighter sometimes cheer them by name. */
+  private signLabel(f: Fan) {
+    const n = f.team ? this.names[f.team] : "";
+    if (n && f.seed % 2 === 0) return `GO ${n.toUpperCase().slice(0, 10)}!`;
+    return f.sign;
   }
 
   private paintTruss(pen: Pen) {
@@ -660,7 +844,7 @@ export class ArenaScene implements Scene {
       ctx.fillStyle = PAPER;
       ctx.fillRect(345, 428, 270, 36);
       rect(pen, 345, 428, 270, 36, 9774, { width: 2 });
-      text(pen, "TYPECHECK DOJO", 480, 447, { size: 22, color: "#7f1d1d" });
+      text(pen, "KEYKO DOJO", 480, 447, { size: 22, color: "#7f1d1d" });
     } else {
       ctx.fillStyle = "#b8b3a8";
       ctx.fillRect(FL - 40, top, FR - FL + 80, 18);
@@ -669,7 +853,7 @@ export class ArenaScene implements Scene {
       ctx.fillStyle = PAPER;
       ctx.fillRect(345, 440, 270, 34);
       rect(pen, 345, 440, 270, 34, 9782, { width: 2 });
-      text(pen, "TYPECHECK SALLE", 480, 458, { size: 21, color: INK });
+      text(pen, "KEYKO SALLE", 480, 458, { size: 21, color: INK });
     }
   }
 
@@ -742,7 +926,7 @@ export class ArenaScene implements Scene {
     ctx.font = "64px 'Permanent Marker', cursive";
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     ctx.fillStyle = shade(this.venueAccent, -0.2);
-    ctx.fillText("TYPECHECK", 0, 0);
+    ctx.fillText("KEYKO", 0, 0);
     ctx.restore();
     ctx.restore();
     line(pen, BL, MAT_BACK_Y, BR, MAT_BACK_Y, 9610, { width: 2 });
@@ -802,7 +986,7 @@ export class ArenaScene implements Scene {
     ctx.fillStyle = PAPER;
     ctx.fillRect(335, 428, 290, 36);
     rect(pen, 335, 428, 290, 36, 9860, { width: 2 });
-    text(pen, "TYPECHECK ARENA", 480, 447, { size: 23, color: INK });
+    text(pen, "KEYKO ARENA", 480, 447, { size: 23, color: INK });
     yield;
     // Ring steps (front-left corner)
     for (let i = 0; i < 3; i++) {
@@ -825,7 +1009,7 @@ export class ArenaScene implements Scene {
     ctx.fillStyle = "#cfc7b5";
     ctx.fillRect(0, bot, W, H - bot);
     hatch(pen, 0, bot, W, H - bot, 9, 9920, { alpha: 0.25 });
-    for (const f of this.standers) this.drawStanding(pen, f, t, true);
+    for (const f of this.standers) if (!this.benched(f)) this.drawStanding(pen, f, t, true);
     yield;
     const by = 494;
     line(pen, 0, by, W, by, 9930, { width: 3, color: "#45423c" });
@@ -894,14 +1078,17 @@ export class ArenaScene implements Scene {
     });
     const mode = active || f.mode === "sign" || f.mode === "phone" ? f.mode : "idle";
     const [hl, hr] = hands as [{ x: number; y: number }, { x: number; y: number }];
-    if (mode === "sign" && (active || this.excitement > 0.2)) {
-      const cx = (hl.x + hr.x) / 2, cy = Math.min(hl.y, hr.y);
-      const sw = Math.max(24 * s, f.sign.length * 6.4 * s + 10 * s), sh = 14 * s + 3;
-      ctx.fillStyle = "#fbf6e6";
-      ctx.fillRect(cx - sw / 2, cy - sh, sw, sh);
-      ctx.strokeStyle = INK; ctx.lineWidth = Math.max(0.8, 1.6 * s);
-      ctx.strokeRect(cx - sw / 2, cy - sh, sw, sh);
-      text(pen, f.sign, cx, cy - sh / 2, { size: Math.max(6, 10.5 * s), color: f.team ? this.fighter(f.team).color : MARKER_RED });
+    if (mode === "sign") {
+      // Signs are always held up (they used to vanish whenever the crowd calmed).
+      const mark: SignMark = {
+        x: (hl.x + hr.x) / 2, y: Math.min(hl.y, hr.y), s,
+        label: this.signLabel(f),
+        board: SIGN_BOARDS[f.seed % SIGN_BOARDS.length]!,
+        ink: f.team ? this.fighter(f.team).color : SIGN_INKS[f.seed % SIGN_INKS.length]!,
+        rot: ((f.seed % 7) - 3) * 0.03,
+      };
+      if (this.signSink) this.signSink.push(mark);
+      else this.paintSign(pen, mark);
     } else if (mode === "phone") {
       ctx.fillStyle = "#1b1b1f";
       ctx.fillRect(hr.x - 3 * s, hr.y - 9 * s, 6 * s, 9.5 * s);

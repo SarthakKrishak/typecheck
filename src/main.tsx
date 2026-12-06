@@ -6,7 +6,7 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import ArenaApp from './arena/ArenaApp.tsx'
 
 // Routes:
-//   /          → Typecheck Arena (stickman typing fights)
+//   /          → KeyKO arena (stickman typing fights)
 //   /classic   → the original typing test (lazy)
 //   /overlay   → streamer overlay for the classic test (lazy)
 const path = window.location.pathname.replace(/\/$/, "");

@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArenaCanvas } from "../components/ArenaCanvas";
 import { ArenaScene } from "../render/scene";
 import { BotTypist, FightEngine } from "../game/fight";
-import { arenaFor, MAX_HP, ROUND_SECONDS, type ArenaInfo, type Side } from "../game/rules";
+import { arenaFor, MAX_HP, ROUND_SECONDS, type ArenaInfo, type FightStyle, type Side } from "../game/rules";
 import type { MatchTicket } from "../net/matchmaking";
 import { useArenaStore, type FighterProfile } from "../store/useArenaStore";
 import { submitStats } from "../net/leaderboard";
@@ -22,10 +22,39 @@ type Final = {
 
 export type ExitTo = "home" | "lobby" | "again";
 
+/** A tag-team partner waiting at ringside. */
+export type BenchInfo = { name: string; color: string; style: FightStyle };
+
+/**
+ * One bout of a tag-team match. The team screen owns the match; Fight plays
+ * the bout exactly like a 1v1 (same engine, scene and typing) and the team
+ * screen layers its scoreboard and bout cards on top.
+ */
+export type TagBout = {
+  /** Not fighting this bout: watching a teammate live from ringside. */
+  spectator: boolean;
+  bench: { L: BenchInfo | null; R: BenchInfo | null };
+  /** Team scoreboard above the HUD. */
+  header: ReactNode;
+  /** Bout intro / bout result card over the ring. */
+  overlay: ReactNode;
+  /** Replaces the typing strip while spectating. */
+  watching: ReactNode;
+  /** Concede this bout (the team match goes on). */
+  onForfeit: () => void;
+};
+
 export function Fight({
-  match, me, ranked, duel = false, venue, onExit,
-}: { match: MatchTicket; me: FighterProfile; ranked: boolean; duel?: boolean; venue: ArenaInfo; onExit: (to: ExitTo) => void }) {
+  match, me, ranked, duel = false, venue, onExit, tag,
+}: {
+  match: MatchTicket; me: FighterProfile; ranked: boolean; duel?: boolean; venue: ArenaInfo; onExit: (to: ExitTo) => void;
+  /** Tag-team bout (2v2). `me` is then the left-hand fighter: you, or your partner while spectating. */
+  tag?: TagBout;
+}) {
   const { opponent, words, startsAt, link, sport } = match;
+  // Stable flags only: `tag` itself is a new object on every parent render.
+  const spectator = !!tag?.spectator;
+  const tagged = !!tag;
   const recordMatch = useArenaStore((s) => s.recordMatch);
   const career = useArenaStore((s) => s.career);
 
@@ -35,6 +64,8 @@ export function Fight({
     s.venueAccent = venue.accent;
     s.setStyles(me.style, opponent.style);
     s.setSport(sport);
+    s.setNames(me.name, opponent.name);
+    if (tag) { s.setBench("L", tag.bench.L); s.setBench("R", tag.bench.R); }
     return s;
   });
   const [, bump] = useState(0);
@@ -94,7 +125,8 @@ export function Fight({
     timers.current.push(window.setTimeout(() => crowdLevel(0.05), 3000));
     timers.current.push(window.setTimeout(() => crowdAmbience(false), 9000));
     let rec = { delta: 0, promoted: false, demoted: false, after: useArenaStore.getState().career.trophies };
-    if (reason !== "nocontest") {
+    // A spectator only watched: nothing of theirs to record.
+    if (reason !== "nocontest" && !spectator) {
       rec = recordMatch({
         outcome: winner === "L" ? "win" : winner === "R" ? "loss" : "draw",
         ko: reason === "ko",
@@ -115,13 +147,15 @@ export function Fight({
       delta: rec.delta, promoted: rec.promoted, demoted: rec.demoted, trophiesAfter: rec.after,
     });
     link?.close();
-    window.setTimeout(() => setShowCard(true), reason === "ko" ? 2300 : 1600);
-  }, [engine, scene, recordMatch, ranked, opponent, link]);
+    // Tag team: the team screen shows its own bout card.
+    if (!tagged) window.setTimeout(() => setShowCard(true), reason === "ko" ? 2300 : 1600);
+  }, [engine, scene, recordMatch, ranked, opponent, link, spectator, tagged]);
 
   /* ── Networking / CPU wiring ────────────────────────────── */
   useEffect(() => {
     if (link) {
-      engine.publish = (s) => link.send(s);
+      if (spectator) link.onLeft = (s) => engine.applySide("L", s);
+      else engine.publish = (s) => link.send(s);
       link.onOpp = (s) => engine.applyOpp(s);
       link.onOver = (o) => finalize(o.winner === "you" ? "L" : o.winner === "opp" ? "R" : null, o.reason);
       link.onDrop = () => { if (!doneRef.current) finalize(null, "nocontest"); };
@@ -137,9 +171,9 @@ export function Fight({
     }
     return () => {
       engine.publish = undefined;
-      if (link) { link.onOpp = null; link.onOver = null; link.onDrop = null; }
+      if (link) { link.onOpp = null; link.onOver = null; link.onDrop = null; link.onLeft = null; }
     };
-  }, [link, engine, words, opponent, finalize]);
+  }, [link, engine, words, opponent, finalize, spectator]);
 
   // Leaving the screen mid-bout = forfeit (closing the link tells the server).
   // The app shell owns the network link (closing it here would forfeit under
@@ -173,7 +207,7 @@ export function Fight({
       if (!started || doneRef.current) return;
       botRef.current?.tick(n);
       crowdLevel(scene.excitement);
-      if (link && n - lastBeat > 1500) { lastBeat = n; engine.pushMe(); }
+      if (link && !spectator && n - lastBeat > 1500) { lastBeat = n; engine.pushMe(); }
       const elapsed = (n - startsAt) / 1000;
       if (engine.localKo) {
         koAtRef.current ??= n;
@@ -185,7 +219,7 @@ export function Fight({
       }
     }, 50);
     return () => window.clearInterval(id);
-  }, [startsAt, engine, scene, link, finalize]);
+  }, [startsAt, engine, scene, link, finalize, spectator]);
 
   /* ── Typing ─────────────────────────────────────────────── */
   const onInput = (val: string) => {
@@ -221,11 +255,11 @@ export function Fight({
         if (showCard && e.key === "Enter" && (e.target as HTMLElement)?.tagName !== "BUTTON") { e.preventDefault(); onExit("again"); }
         return;
       }
-      if (document.activeElement !== inputRef.current && e.key.length === 1) inputRef.current?.focus();
+      if (!spectator && document.activeElement !== inputRef.current && e.key.length === 1) inputRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [phase, showCard, onExit]);
+  }, [phase, showCard, onExit, spectator]);
 
   const remaining = phase === "countdown" ? ROUND_SECONDS : Math.max(0, Math.ceil(ROUND_SECONDS - (now - startsAt) / 1000));
   const toStart = startsAt - now;
@@ -233,13 +267,19 @@ export function Fight({
 
   const forfeit = () => {
     if (!confirmQuit) { setConfirmQuit(true); window.setTimeout(() => setConfirmQuit(false), 3000); return; }
+    if (tag) {
+      // Tell the referee; the team match carries on with the next bout.
+      if (!doneRef.current) { tag.onForfeit(); if (phase === "fight") finalize("R", "forfeit"); }
+      return;
+    }
     if (phase === "fight" && !doneRef.current) finalize("R", "forfeit");
     else onExit("lobby");
   };
 
   return (
     <div className="min-h-screen flex flex-col items-center px-3 md:px-6 py-3">
-      <div className="w-full flex flex-col gap-3" style={{ maxWidth: "min(1120px, calc((100vh - 250px) * 16 / 9))", minWidth: "min(100%, 640px)" }}>
+      <div className="w-full flex flex-col gap-3" style={{ maxWidth: `min(1120px, calc((100vh - ${tag ? 300 : 250}px) * 16 / 9))`, minWidth: "min(100%, 640px)" }}>
+        {tag?.header}
         {/* HUD */}
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3 md:gap-6">
           <div>
@@ -269,13 +309,14 @@ export function Fight({
           {phase !== "over" && countLabel && (
             <div className="a-countdown"><span key={countLabel}>{countLabel}</span></div>
           )}
-          {showCard && final && (
+          {tag?.overlay}
+          {showCard && final && !tag && (
             <ResultCard final={final} ranked={ranked} duel={duel} me={me} opponent={opponent.name} career={career} onExit={onExit} />
           )}
         </div>
 
-        {/* Typing strip */}
-        <div
+        {/* Typing strip (spectators watch instead) */}
+        {spectator ? tag?.watching : <div
           className={`a-typebox ${!focused && phase === "fight" ? "unfocused" : ""}`}
           onMouseDown={(e) => { e.preventDefault(); inputRef.current?.focus(); }}
         >
@@ -295,20 +336,29 @@ export function Fight({
             disabled={phase === "over"}
           />
           <WordStrip words={words} idx={idx} typed={typed} results={results} waiting={phase === "countdown"} />
-        </div>
+        </div>}
 
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex gap-6 md:gap-8">
-            <Stat value={phase === "fight" || phase === "over" ? engine.wpm(Math.max(now, startsAt + 1000)) : 0} label="your wpm" accent="var(--red)" />
-            <Stat value={`${Math.round(engine.accuracy())}%`} label="accuracy" />
-            <Stat value={engine.maxCombo} label="best combo" />
-            <Stat value={engine.opp.wpm} label={`${opponent.isBot ? "cpu" : "their"} wpm`} accent="var(--blue)" />
-          </div>
+          {spectator ? (
+            <div className="flex gap-6 md:gap-8">
+              <Stat value={engine.me.wpm} label={`${me.name}'s wpm`} accent="var(--red)" />
+              <Stat value={`${Math.round(engine.me.acc)}%`} label="accuracy" />
+              <Stat value={engine.maxCombo} label="best combo" />
+              <Stat value={engine.opp.wpm} label={`${opponent.name}'s wpm`} accent="var(--blue)" />
+            </div>
+          ) : (
+            <div className="flex gap-6 md:gap-8">
+              <Stat value={phase === "fight" || phase === "over" ? engine.wpm(Math.max(now, startsAt + 1000)) : 0} label="your wpm" accent="var(--red)" />
+              <Stat value={`${Math.round(engine.accuracy())}%`} label="accuracy" />
+              <Stat value={engine.maxCombo} label="best combo" />
+              <Stat value={engine.opp.wpm} label={`${opponent.isBot ? "cpu" : "their"} wpm`} accent="var(--blue)" />
+            </div>
+          )}
           <div className="flex gap-3 items-center">
             <SoundMixer up />
-            {phase !== "over" && (
+            {phase !== "over" && !spectator && (
               <button type="button" className={`a-btn a-btn-sm ${confirmQuit ? "a-btn-red" : "a-btn-ghost"}`} onClick={forfeit}>
-                {confirmQuit ? "Really forfeit?" : "🏳 Forfeit"}
+                {confirmQuit ? (tag ? "Concede this bout?" : "Really forfeit?") : tag ? "🏳 Concede bout" : "🏳 Forfeit"}
               </button>
             )}
           </div>

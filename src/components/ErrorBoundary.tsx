@@ -7,7 +7,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State { return { hasError: true, error }; }
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     // local only — no reporting, just console for dev
-    console.error("Typecheck ErrorBoundary:", error, info);
+    console.error("KeyKO ErrorBoundary:", error, info);
   }
   render() {
     if (this.state.hasError) {

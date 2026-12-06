@@ -13,10 +13,10 @@ export default defineConfig(({ command }) => {
     react(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.svg", "favicon.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "logo.png", "sounds/*.wav"],
+      includeAssets: ["favicon.ico", "favicon.svg", "favicon.png", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "logo.png", "sounds/*.wav"],
       manifest: {
-        name: "Typecheck Arena - Type to Fight",
-        short_name: "Typecheck",
+        name: "KeyKO - Type to Fight",
+        short_name: "KeyKO",
         description: "Type to fight: a hand-drawn stickman typing game. Every word is a punch.",
         theme_color: "#fbf7ee",
         background_color: "#fbf7ee",
@@ -24,7 +24,10 @@ export default defineConfig(({ command }) => {
         start_url: "/",
         icons: [
           { src: "/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-          { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+          { src: "/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          // Full-bleed paper with the mark inside the 80% safe zone (Android crops it).
+          { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+          { src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
         ],
       },
       workbox: {

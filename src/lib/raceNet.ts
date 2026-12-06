@@ -1,7 +1,7 @@
 import { Peer, type DataConnection } from "peerjs";
 
 /* ═══════════════════════════════════════════════════════════════════
-   raceNet — production transport for Typecheck races.
+   raceNet — production transport for KeyKO races.
    - Net mode: host-authoritative star over WebRTC (PeerJS cloud for
      signaling only; all race data is P2P, nothing stored server-side).
      Override signaling with VITE_PEER_HOST / _PORT / _PATH / _SECURE.

@@ -12,7 +12,7 @@ type Step = {
 };
 
 const STEPS: Step[] = [
-  { id: "welcome", kicker: "Welcome", title: "Welcome to typecheck", desc: "Minimal, private, fast — no login, everything stays in your browser. This 9-step tour takes ~40 seconds. Replay it anytime from the Tour button in the header.", placement: "center" },
+  { id: "welcome", kicker: "Welcome", title: "Welcome to KeyKO", desc: "Minimal, private, fast — no login, everything stays in your browser. This 9-step tour takes ~40 seconds. Replay it anytime from the Tour button in the header.", placement: "center" },
   { id: "header", kicker: "Navigate", title: "Test · Race · Analytics · Badges", desc: "Switch views here. Sound, theme and your profile live on the right. Press ? anytime for keyboard shortcuts.", hint: "? — shortcuts", target: "[data-tour='header']" },
   { id: "test-config", kicker: "Configure", title: "Test controls", desc: "Pick a mode — Time, Words, Quote, Zen, or Custom — set the length, and toggle punctuation, numbers, or code for extra challenge.", target: "[data-tour='test-config']" },
   { id: "typing-area", kicker: "Type", title: "Typing canvas", desc: "Just start typing — the clock starts on your first key. Correct letters go green, errors red. Enter restarts, Ctrl+Backspace clears a word.", hint: "Enter — restart", target: "[data-tour='typing-area']" },

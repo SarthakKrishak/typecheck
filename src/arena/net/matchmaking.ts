@@ -50,6 +50,8 @@ export type FightOver = { winner: "you" | "opp" | "draw"; reason: "ko" | "time" 
 export interface FightLink {
   send(s: Snapshot): void;
   onOpp: ((s: Snapshot) => void) | null;
+  /** Spectating only: snapshots for the left-hand fighter (your teammate). */
+  onLeft?: ((s: Snapshot) => void) | null;
   onOver: ((o: FightOver) => void) | null;
   onDrop: (() => void) | null;
   close(): void;
@@ -133,7 +135,7 @@ type ServerMsg =
   | { t: "f.over"; winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" }
   | { t: "reject"; reason: string };
 
-function connect(url: string): Promise<WebSocket> {
+export function connect(url: string): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     let ws: WebSocket;
     try { ws = new WebSocket(url); } catch (e) { reject(e); return; }
@@ -152,7 +154,7 @@ const sleep = (ms: number, signal: AbortSignal) =>
 const ESC = /\p{Cc}/gu;
 const clean = (s: unknown, max: number) => String(s ?? "").replace(ESC, "").slice(0, max);
 
-function sanitizeSnapshot(raw: unknown): Snapshot | null {
+export function sanitizeSnapshot(raw: unknown): Snapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const num = (v: unknown, max: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : 0);

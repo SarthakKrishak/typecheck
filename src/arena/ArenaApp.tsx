@@ -5,15 +5,17 @@ import { Lobby } from "./screens/Lobby";
 import { Searching } from "./screens/Searching";
 import { Versus } from "./screens/Versus";
 import { Fight, type ExitTo } from "./screens/Fight";
+import { TagTeam } from "./screens/TagTeam";
 import { isDuelCode, newDuelCode, practiceTicket, searchMatch, type MatchTicket } from "./net/matchmaking";
 import { arenaFor, type ArenaInfo, type BotTier } from "./game/rules";
 import { useArenaStore } from "./store/useArenaStore";
 
 /* ═══════════════════════════════════════════════════════════════════
-   Typecheck Arena: screen flow
+   KeyKO: screen flow
    home → lobby → searching (swords) → versus → fight (+ result card)
    Modes: ranked (real player, else an arena CPU), practice (chosen CPU
-   tier), and friendly duels via a private invite link (?duel=CODE).
+   tier), friendly duels via a private invite link (?duel=CODE), and
+   2v2 tag team rooms via an invite link (?team=CODE).
    ═══════════════════════════════════════════════════════════════════ */
 
 type Bout = { ticket: MatchTicket; ranked: boolean; venue: ArenaInfo; tier?: BotTier; duel?: string };
@@ -22,19 +24,26 @@ type Screen =
   | { id: "lobby" }
   | { id: "search"; ranked: boolean; tier?: BotTier; duel?: string }
   | { id: "versus"; bout: Bout }
-  | { id: "fight"; bout: Bout; key: number };
+  | { id: "fight"; bout: Bout; key: number }
+  | { id: "team"; code: string; create: boolean };
 
-function readInvite(): string | null {
+export type Invite = { kind: "duel" | "team"; code: string };
+
+function readInvite(): Invite | null {
   try {
-    const c = new URLSearchParams(location.search).get("duel")?.trim().toUpperCase();
-    return isDuelCode(c) ? c : null;
+    const q = new URLSearchParams(location.search);
+    const duel = q.get("duel")?.trim().toUpperCase();
+    if (isDuelCode(duel)) return { kind: "duel", code: duel };
+    const team = q.get("team")?.trim().toUpperCase();
+    if (isDuelCode(team)) return { kind: "team", code: team };
+    return null;
   } catch {
     return null;
   }
 }
 
 export default function ArenaApp() {
-  const [invite, setInvite] = useState<string | null>(readInvite);
+  const [invite, setInvite] = useState<Invite | null>(readInvite);
   const [screen, setScreen] = useState<Screen>(() => ({ id: readInvite() || location.hash === "#lobby" ? "lobby" : "home" }));
   const [status, setStatus] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -46,7 +55,7 @@ export default function ArenaApp() {
   useEffect(() => {
     document.documentElement.dataset.app = "arena";
     const prevTitle = document.title;
-    document.title = "Typecheck Arena: type to fight";
+    document.title = "KeyKO: type to fight";
     return () => { delete document.documentElement.dataset.app; document.title = prevTitle; };
   }, []);
 
@@ -147,12 +156,24 @@ export default function ArenaApp() {
 
   const acceptInvite = useCallback(() => {
     if (!invite) return;
-    const code = invite;
+    const { kind, code } = invite;
     setInvite(null);
-    // Drop ?duel= from the address bar so a reload doesn't re-join.
+    // Drop ?duel= / ?team= from the address bar so a reload doesn't re-join.
     try { history.replaceState(null, "", location.pathname + "#lobby"); } catch { /* ignore */ }
-    startSearch(false, undefined, code);
+    if (kind === "team") { setNotice(null); setScreen({ id: "team", code, create: false }); }
+    else startSearch(false, undefined, code);
   }, [invite, startSearch]);
+
+  const startTagTeam = useCallback(() => {
+    abortRef.current?.abort();
+    setNotice(null);
+    setScreen({ id: "team", code: newDuelCode(), create: true });
+  }, []);
+
+  const leaveTagTeam = useCallback((msg?: string) => {
+    setNotice(msg ?? null);
+    setScreen({ id: "lobby" });
+  }, []);
 
   const dismissInvite = useCallback(() => {
     setInvite(null);
@@ -193,6 +214,7 @@ export default function ArenaApp() {
           onFind={() => startSearch(true)}
           onPractice={(tier) => startSearch(false, tier)}
           onChallenge={challengeFriend}
+          onTagTeam={startTagTeam}
           invite={invite}
           onAcceptInvite={acceptInvite}
           onDismissInvite={dismissInvite}
@@ -234,6 +256,9 @@ export default function ArenaApp() {
           venue={screen.bout.venue}
           onExit={onExit}
         />
+      )}
+      {screen.id === "team" && (
+        <TagTeam key={screen.code} code={screen.code} create={screen.create} onExit={leaveTagTeam} />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-# typecheck
+# KeyKO
 
 <p align="center">
   <strong>Type faster. Race anyone.</strong><br/>
@@ -16,11 +16,11 @@
 
 ---
 
-**typecheck** is a free, open-source typing test. No login, no ads, no tracking — everything runs locally in your browser and your data never leaves your device.
+**KeyKO** is a free, open-source typing test. No login, no ads, no tracking — everything runs locally in your browser and your data never leaves your device.
 
-## Why typecheck?
+## Why KeyKO?
 
-Most typing tests either lock features behind a paywall, flood you with ads, or require an account. typecheck does none of that. It's a single-page app that works offline, respects your privacy, and gives you detailed analytics without asking for anything in return.
+Most typing tests either lock features behind a paywall, flood you with ads, or require an account. KeyKO does none of that. It's a single-page app that works offline, respects your privacy, and gives you detailed analytics without asking for anything in return.
 
 ## Features
 
@@ -139,7 +139,7 @@ src/
 
 ## Privacy
 
-Typecheck stores everything in your browser's `localStorage`. There are no cookies, no server calls, no analytics, no account system. Your typing data is yours.
+KeyKO stores everything in your browser's `localStorage`. There are no cookies, no server calls, no analytics, no account system. Your typing data is yours.
 
 ## Contributing
 

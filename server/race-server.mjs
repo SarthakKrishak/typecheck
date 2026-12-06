@@ -1,4 +1,4 @@
-// race-server.mjs — authoritative WebSocket relay for Typecheck races.
+// race-server.mjs — authoritative WebSocket relay for KeyKO races.
 //
 // Why this exists: PeerJS/WebRTC (0.peerjs.com cloud signaling) is flaky —
 // NAT traversal fails, the free cloud 503s, and rooms silently degrade to
@@ -203,7 +203,7 @@ const HEARTBEAT_MS = 15_000;
 
 const rooms = new Map(); // CODE -> room
 
-// ── Typecheck Arena: 1v1 matchmaking + fight referee ─────────────────
+// ── KeyKO: 1v1 matchmaking + fight referee ─────────────────
 // Protocol (JSON):
 //   c->s {t:"mm.queue", v:1, clientId, profile:{name,color,style,catchphrase}, stats:{played,wins,trophies,bestWpm}, words[]}
 //   c->s {t:"mm.cancel"} | {t:"f.state", s:{dealt,self,combo,wpm,acc,act,heavy,seq}} | {t:"bye"}
@@ -309,7 +309,9 @@ function startArenaFight(a, b) {
 
 /** Returns true when the message belonged to the arena protocol. */
 function handleArena(ws, m, st) {
+  if (handleTagTeam(ws, m, st)) return true;
   if (m.t === "mm.queue") {
+    if (st.team) return true;
     if (m.v !== PROTO_V) {
       send(ws, { t: "reject", reason: "Outdated app — refresh to update" });
       return true;
@@ -383,7 +385,410 @@ function arenaClose(st) {
   mmDequeue(st);
   const f = st.fight;
   if (f && !f.over) fightEnd(f, st.idx === 0 ? 1 : 0, "forfeit");
+  ttLeave(st);
 }
+
+// ── KeyKO: Tag Team (2v2) rooms ────────────────────────────
+// Two corners of two. Bout 1 = each corner's first fighter, bout 2 = the
+// second pair; the partner waits at ringside and everyone in the room
+// gets both fighters' snapshots live. Most bouts won takes the match;
+// 1–1 goes to total damage dealt. Empty slots can be filled with CPUs that
+// the server simulates (same damage rules as src/arena/game/rules.ts), and
+// a player who leaves mid-match is replaced by a CPU so the match finishes.
+// Protocol (JSON):
+//   c->s {t:"tt.create", v, code, profile, stats, sport} | {t:"tt.join", v, code, profile, stats}
+//   c->s {t:"tt.switch"} | {t:"tt.swap", team} | {t:"tt.cpu", team, tier} | {t:"tt.kick", id}
+//   c->s {t:"tt.sport", sport} | {t:"tt.start", words[]} | {t:"tt.state", s} | {t:"tt.forfeit"} | {t:"bye"}
+//   s->c {t:"tt.room", code, you, host, phase, sport, teams:[[m|null,m|null],[…]], results}
+//   s->c {t:"tt.bout", bout, fighters:[id,id], words, startsIn}
+//   s->c {t:"tt.f", bout, side, s} | {t:"tt.boutOver", bout, winner, reason, hp, dealt, match?}
+const TT_MAX_ROOMS = Math.max(1, Number(process.env.TT_MAX_ROOMS || 2000));
+const TT_ROOM_TTL_MS = 3 * 60 * 60 * 1000;
+const TT_FIRST_MS = 6500; // bout intro + 3-2-1 before bout 1
+const TT_GAP_MS = 6500; // the K.O. + bout result card between bouts
+const TT_NEXT_MS = 6500; // intro + 3-2-1 before bout 2
+const TT_TIERS = {
+  rookie: { wpm: 28, acc: 0.9 },
+  brawler: { wpm: 45, acc: 0.93 },
+  veteran: { wpm: 62, acc: 0.95 },
+  champion: { wpm: 82, acc: 0.965 },
+  legend: { wpm: 105, acc: 0.975 },
+};
+const TT_BOT_NAMES = [
+  "Inkblot", "Scribbles", "Doodlebug", "Smudge", "Eraser Ed", "Graphite Gus", "Margin Max", "Crosshatch",
+  "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam", "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
+];
+const TT_COLORS = ["#e63946", "#1d4ed8", "#15803d", "#ea580c", "#7e22ce", "#1f2937"];
+const TT_STYLES = ["boxer", "kicker", "brawler"];
+const teamRooms = new Map(); // CODE -> room
+let ttSeq = 0;
+
+// Damage rules mirrored from src/arena/game/rules.ts (wordAttack) for server CPUs.
+const r1 = (n) => Math.round(n * 10) / 10;
+const TT_HEAVY = { boxer: ["uppercut", "hook", "uppercut"], kicker: ["kick", "kick", "uppercut"], brawler: ["kick", "uppercut", "hook"] };
+const TT_LIGHT = { boxer: ["jab", "cross", "jab", "hook"], kicker: ["jab", "kick", "cross"], brawler: ["jab", "cross", "hook", "kick"] };
+function ttAttack(word, combo, style, n) {
+  const base = 1 + 0.35 * Math.min(12, word.length);
+  if (combo > 0 && combo % 10 === 0) return { kind: "special", dmg: r1(base * 2.5), heavy: true };
+  if (combo >= 5) { const l = TT_HEAVY[style]; return { kind: l[n % l.length], dmg: r1(base * 1.5), heavy: true }; }
+  const l = TT_LIGHT[style];
+  return { kind: l[n % l.length], dmg: r1(base), heavy: false };
+}
+
+/** A CPU typist (mirrors BotTypist in src/arena/game/fight.ts). tick() returns a snapshot when a word lands. */
+function ttBot(words, wpm, acc, style, startsAt) {
+  const snap = { dealt: 0, self: 0, combo: 0, wpm: 0, acc: 100, act: null, heavy: false };
+  let idx = 0, hits = 0, dirty = false, correct = 0, keys = 0, wrong = 0;
+  let nextAt = startsAt + 450 + Math.random() * 500; // reaction time
+  const wordTime = (w) => (((w.length + 1) * 60000) / (wpm * 5)) * (0.72 + Math.random() * 0.6);
+  const emit = (now) => {
+    const min = Math.max(4 / 60, (now - startsAt) / 60000);
+    snap.wpm = Math.round(correct / 5 / min);
+    snap.acc = keys ? Math.round(((keys - wrong) / keys) * 1000) / 10 : 100;
+    return { ...snap };
+  };
+  return {
+    tick(now) {
+      if (now < nextAt) return null;
+      const word = words[idx++ % words.length];
+      const typo = Math.random() < 1 - Math.pow(acc, word.length + 1);
+      let extra = 0;
+      keys += word.length + 1;
+      if (typo) {
+        wrong++;
+        dirty = true;
+        if (Math.random() < 0.6) { extra = 250 + Math.random() * 300; keys += 2; } // noticed and fixed it
+        else {
+          snap.combo = 0; snap.self = r1(snap.self + 3); snap.act = "miss"; snap.heavy = false; dirty = false;
+          nextAt = now + wordTime(word) + 200;
+          return emit(now);
+        }
+      }
+      if (dirty) snap.combo = 0;
+      snap.combo++;
+      dirty = false;
+      correct += word.length + 1;
+      const a = ttAttack(word, snap.combo, style, hits++);
+      snap.dealt = r1(snap.dealt + a.dmg); snap.act = a.kind; snap.heavy = a.heavy;
+      nextAt = now + wordTime(word) + extra;
+      return emit(now);
+    },
+  };
+}
+
+function ttPublic(m) {
+  return { id: m.id, ...m.profile, cpu: m.cpu, stats: m.stats };
+}
+
+function ttSendAll(room, msg, exceptWs) {
+  const s = JSON.stringify(msg);
+  for (const m of room.members.values()) {
+    if (m.ws && m.ws !== exceptWs && m.ws.readyState === 1) { try { m.ws.send(s); } catch { /* drop */ } }
+  }
+}
+
+function ttBroadcastRoom(room) {
+  const teams = room.teams.map((t) => t.map((id) => (id ? ttPublic(room.members.get(id)) : null)));
+  const base = { t: "tt.room", code: room.code, host: room.host, phase: room.phase, sport: room.sport, teams, results: room.results };
+  for (const m of room.members.values()) if (m.ws) send(m.ws, { ...base, you: m.id });
+}
+
+function ttHumans(room) {
+  return [...room.members.values()].filter((m) => m.ws);
+}
+
+function ttSlot(room, id) {
+  for (let t = 0; t < 2; t++) for (let s = 0; s < 2; s++) if (room.teams[t][s] === id) return [t, s];
+  return null;
+}
+
+function ttMakeCpu(room, tierId) {
+  const tier = TT_TIERS[tierId] ? tierId : "brawler";
+  const used = new Set([...room.members.values()].map((m) => m.profile.name));
+  const free = TT_BOT_NAMES.filter((n) => !used.has(n));
+  const name = (free.length ? free : TT_BOT_NAMES)[Math.floor(Math.random() * (free.length || TT_BOT_NAMES.length))];
+  const m = {
+    id: `c${++ttSeq}`, ws: null, cpu: tier,
+    profile: {
+      name, color: TT_COLORS[Math.floor(Math.random() * TT_COLORS.length)],
+      style: TT_STYLES[Math.floor(Math.random() * TT_STYLES.length)], catchphrase: "Beep boop. Tag me in.",
+    },
+    stats: { played: 0, wins: 0, trophies: 0, bestWpm: TT_TIERS[tier].wpm },
+  };
+  room.members.set(m.id, m);
+  return m;
+}
+
+function ttCloseRoom(room) {
+  ttStopFight(room);
+  clearTimeout(room.gapTimer);
+  teamRooms.delete(room.code);
+}
+
+function ttStopFight(room) {
+  const f = room.fight;
+  if (!f) return;
+  f.over = true;
+  clearTimeout(f.timer);
+  clearInterval(f.tick);
+}
+
+function ttHp(f, side) {
+  return ARENA_MAX_HP - f.state[side ? 0 : 1].dealt - f.state[side].self;
+}
+
+function ttStartBout(room, idx, preMs) {
+  const ids = [room.teams[0][idx], room.teams[1][idx]];
+  if (!ids[0] || !ids[1]) { room.phase = "lobby"; ttBroadcastRoom(room); return; }
+  const now = Date.now();
+  // Bout 2 starts further into the word list so nobody retypes bout 1.
+  const words = idx === 0 ? room.words : [...room.words.slice(120), ...room.words.slice(0, 120)];
+  const f = {
+    idx, ids, words, startsAt: now + preMs, over: false, timer: null, tick: null,
+    state: [{ dealt: 0, self: 0, seq: 0 }, { dealt: 0, self: 0, seq: 0 }],
+    bots: ids.map((id) => {
+      const m = room.members.get(id);
+      return m && !m.ws ? ttBot(words, TT_TIERS[m.cpu]?.wpm ?? 45, TT_TIERS[m.cpu]?.acc ?? 0.93, m.profile.style, now + preMs) : null;
+    }),
+  };
+  f.timer = setTimeout(() => ttDecide(room, f), preMs + ARENA_ROUND_MS + 1200);
+  if (f.bots.some(Boolean)) f.tick = setInterval(() => ttTickBots(room, f), 50);
+  room.fight = f;
+  ttSendAll(room, { t: "tt.bout", bout: idx, fighters: ids, words, startsIn: preMs });
+}
+
+function ttTickBots(room, f) {
+  if (f.over) return;
+  const now = Date.now();
+  for (let side = 0; side < 2 && !f.over; side++) {
+    const b = f.bots[side];
+    const s = b && b.tick(now);
+    if (!s) continue;
+    const cur = f.state[side];
+    cur.dealt = Math.max(cur.dealt, s.dealt);
+    cur.self = Math.max(cur.self, s.self);
+    cur.seq++;
+    ttSendAll(room, { t: "tt.f", bout: f.idx, side, s: { ...s, dealt: cur.dealt, self: cur.self, seq: cur.seq } });
+    ttCheckKo(room, f, side);
+  }
+}
+
+function ttCheckKo(room, f, side) {
+  const o = side ? 0 : 1;
+  if (ttHp(f, o) <= 0) ttBoutEnd(room, f, side, "ko");
+  else if (ttHp(f, side) <= 0) ttBoutEnd(room, f, o, "ko");
+}
+
+function ttDecide(room, f) {
+  const a = ttHp(f, 0), b = ttHp(f, 1);
+  ttBoutEnd(room, f, Math.abs(a - b) < 0.05 ? null : a > b ? 0 : 1, "time");
+}
+
+function ttBoutEnd(room, f, winner, reason) {
+  if (f.over || room.fight !== f) return;
+  f.over = true;
+  clearTimeout(f.timer);
+  clearInterval(f.tick);
+  const res = {
+    bout: f.idx, winner, reason,
+    hp: [Math.max(0, r1(ttHp(f, 0))), Math.max(0, r1(ttHp(f, 1)))],
+    dealt: [Math.min(ARENA_MAX_HP, f.state[0].dealt), Math.min(ARENA_MAX_HP, f.state[1].dealt)],
+  };
+  room.results.push(res);
+  let match = null;
+  if (f.idx >= 1) {
+    const wins = [0, 0], dmg = [0, 0];
+    for (const r of room.results) {
+      if (r.winner != null) wins[r.winner]++;
+      dmg[0] += r.dealt[0]; dmg[1] += r.dealt[1];
+    }
+    const w = wins[0] !== wins[1] ? (wins[0] > wins[1] ? 0 : 1) : Math.abs(dmg[0] - dmg[1]) < 0.05 ? null : dmg[0] > dmg[1] ? 0 : 1;
+    match = { winner: w, wins, dmg: [r1(dmg[0]), r1(dmg[1])] };
+    room.phase = "lobby";
+    room.fight = null;
+  }
+  ttSendAll(room, { t: "tt.boutOver", ...res, match });
+  ttBroadcastRoom(room);
+  if (!match) {
+    clearTimeout(room.gapTimer);
+    room.gapTimer = setTimeout(() => {
+      if (teamRooms.get(room.code) === room && room.phase === "match") ttStartBout(room, f.idx + 1, TT_NEXT_MS);
+    }, TT_GAP_MS);
+  }
+}
+
+/** A player left (socket closed or bye). */
+function ttLeave(st) {
+  const room = st.team;
+  if (!room) return;
+  st.team = null;
+  const m = room.members.get(st.tid);
+  if (!m || m.ws !== st.ws) return;
+  if (room.phase === "lobby") {
+    const at = ttSlot(room, m.id);
+    if (at) room.teams[at[0]][at[1]] = null;
+    room.members.delete(m.id);
+  } else {
+    // Mid-match: a CPU stand-in takes the slot so the match can finish.
+    m.ws = null;
+    m.cpu = "brawler";
+    const f = room.fight;
+    const side = f ? f.ids.indexOf(m.id) : -1;
+    if (f && !f.over && side >= 0) {
+      if (Date.now() < f.startsAt) f.bots[side] = ttBot(f.words, 45, 0.93, m.profile.style, f.startsAt);
+      else ttBoutEnd(room, f, side ? 0 : 1, "forfeit");
+    }
+  }
+  const humans = ttHumans(room);
+  if (!humans.length) { ttCloseRoom(room); return; }
+  if (room.host === m.id) room.host = humans[0].id;
+  if (room.fight?.bots.some(Boolean) && !room.fight.tick && !room.fight.over) {
+    const f = room.fight;
+    f.tick = setInterval(() => ttTickBots(room, f), 50);
+  }
+  ttBroadcastRoom(room);
+}
+
+/** Returns true when the message belonged to the tag team protocol. */
+function handleTagTeam(ws, m, st) {
+  if (m.t === "tt.create" || m.t === "tt.join") {
+    if (m.v !== PROTO_V) { send(ws, { t: "reject", reason: "Outdated app — refresh to update" }); return true; }
+    if (st.team || st.fight || mmQueue.includes(st)) return true;
+    const code = typeof m.code === "string" ? m.code.toUpperCase() : "";
+    if (!/^[A-Z0-9]{4,8}$/.test(code)) { send(ws, { t: "reject", reason: "Bad room code" }); return true; }
+    const me = {
+      id: `p${++ttSeq}`, ws, cpu: null,
+      profile: arenaProfile(m.profile), stats: arenaStats(m.stats),
+    };
+    let room = teamRooms.get(code);
+    if (m.t === "tt.create") {
+      if (room) { send(ws, { t: "reject", reason: "That room code is taken — try again" }); return true; }
+      if (teamRooms.size >= TT_MAX_ROOMS) { send(ws, { t: "reject", reason: "The arena is busy — try again shortly" }); return true; }
+      room = {
+        code, host: me.id, members: new Map([[me.id, me]]), teams: [[me.id, null], [null, null]],
+        phase: "lobby", sport: ARENA_SPORTS.has(m.sport) ? m.sport : "boxing", words: null,
+        fight: null, results: [], createdAt: Date.now(), gapTimer: null,
+      };
+      teamRooms.set(code, room);
+    } else {
+      if (!room) { send(ws, { t: "reject", reason: "Team room not found — the host may have left" }); return true; }
+      if (room.phase !== "lobby") { send(ws, { t: "reject", reason: "That tag team match has already started" }); return true; }
+      // Prefer an empty slot on the smaller team; otherwise take a CPU's place.
+      const count = (t) => room.teams[t].filter(Boolean).length;
+      let at = null;
+      for (const t of count(1) < count(0) ? [1, 0] : [0, 1]) {
+        const s = room.teams[t].indexOf(null);
+        if (s >= 0) { at = [t, s]; break; }
+      }
+      if (!at) {
+        for (let t = 0; t < 2 && !at; t++) for (let s = 0; s < 2 && !at; s++) {
+          const cur = room.members.get(room.teams[t][s]);
+          if (cur && !cur.ws) { room.members.delete(cur.id); at = [t, s]; }
+        }
+      }
+      if (!at) { send(ws, { t: "reject", reason: "That tag team room is full (4/4)" }); return true; }
+      room.members.set(me.id, me);
+      room.teams[at[0]][at[1]] = me.id;
+    }
+    st.team = room;
+    st.tid = me.id;
+    st.ws = ws;
+    st.arena = true;
+    ttBroadcastRoom(room);
+    return true;
+  }
+  if (!m.t.startsWith("tt.")) return false;
+  const room = st.team;
+  if (!room) return true;
+  const me = room.members.get(st.tid);
+  if (!me || me.ws !== ws) return true;
+  const isHost = room.host === me.id;
+  const lobby = room.phase === "lobby";
+  const at = ttSlot(room, me.id);
+
+  if (m.t === "tt.switch") {
+    if (!lobby || !at) return true;
+    const to = at[0] ? 0 : 1;
+    let s = room.teams[to].indexOf(null);
+    if (s < 0) s = room.teams[to].findIndex((id) => !room.members.get(id)?.ws); // trade places with a CPU
+    if (s < 0) return true;
+    const displaced = room.teams[to][s];
+    room.teams[to][s] = me.id;
+    room.teams[at[0]][at[1]] = displaced ?? null;
+    ttBroadcastRoom(room);
+  } else if (m.t === "tt.swap") {
+    const t = m.team === 1 ? 1 : 0;
+    if (!lobby || !(isHost || (at && at[0] === t))) return true;
+    room.teams[t].reverse();
+    ttBroadcastRoom(room);
+  } else if (m.t === "tt.cpu") {
+    const t = m.team === 1 ? 1 : 0;
+    const s = room.teams[t].indexOf(null);
+    if (!lobby || !isHost || s < 0) return true;
+    room.teams[t][s] = ttMakeCpu(room, String(m.tier)).id;
+    ttBroadcastRoom(room);
+  } else if (m.t === "tt.kick") {
+    const target = room.members.get(String(m.id));
+    if (!lobby || !isHost || !target || target.ws) return true; // only CPUs can be removed
+    const where = ttSlot(room, target.id);
+    if (where) room.teams[where[0]][where[1]] = null;
+    room.members.delete(target.id);
+    ttBroadcastRoom(room);
+  } else if (m.t === "tt.sport") {
+    if (!lobby || !isHost || !ARENA_SPORTS.has(m.sport)) return true;
+    room.sport = m.sport;
+    ttBroadcastRoom(room);
+  } else if (m.t === "tt.start") {
+    if (!lobby || !isHost || room.teams.some((t) => t.some((id) => !id))) return true;
+    const words = arenaWords(m.words);
+    if (!words || words.length < 240) { send(ws, { t: "reject", reason: "Bad word list" }); return true; }
+    clearTimeout(room.gapTimer);
+    room.words = words;
+    room.results = [];
+    room.phase = "match";
+    ttBroadcastRoom(room);
+    ttStartBout(room, 0, TT_FIRST_MS);
+  } else if (m.t === "tt.state") {
+    const f = room.fight;
+    const side = f ? f.ids.indexOf(me.id) : -1;
+    if (!f || f.over || side < 0) return true;
+    const now = Date.now();
+    if (now < f.startsAt - 500) return true;
+    const s = m.s && typeof m.s === "object" ? m.s : {};
+    const cur = f.state[side];
+    const num = (v) => (Number.isFinite(v) ? v : 0);
+    const cap = (Math.max(0, (now - f.startsAt) / 1000) + 1) * ARENA_MAX_DPS;
+    cur.dealt = Math.min(cap, Math.max(cur.dealt, num(s.dealt)));
+    cur.self = Math.min(ARENA_MAX_HP * 2, Math.max(cur.self, num(s.self)));
+    cur.seq++;
+    ttSendAll(room, {
+      t: "tt.f", bout: f.idx, side,
+      s: {
+        dealt: cur.dealt, self: cur.self, seq: cur.seq,
+        combo: Math.max(0, Math.min(9999, Math.round(num(s.combo)))),
+        wpm: Math.max(0, Math.min(MAX_WPM, Math.round(num(s.wpm)))),
+        acc: Math.max(0, Math.min(100, num(s.acc))),
+        act: ARENA_ACTS.has(s.act) ? s.act : null,
+        heavy: s.heavy === true,
+      },
+    }, ws);
+    ttCheckKo(room, f, side);
+  } else if (m.t === "tt.forfeit") {
+    const f = room.fight;
+    const side = f ? f.ids.indexOf(me.id) : -1;
+    if (f && !f.over && side >= 0) ttBoutEnd(room, f, side ? 0 : 1, "forfeit");
+  }
+  return true;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const room of teamRooms.values()) {
+    if (now - room.createdAt < TT_ROOM_TTL_MS) continue;
+    for (const m of room.members.values()) if (m.ws) { try { m.ws.close(); } catch {} }
+    ttCloseRoom(room);
+  }
+}, 60_000).unref?.();
 
 function cleanStr(s, max) {
   return String(s ?? "").slice(0, max);
@@ -501,7 +906,7 @@ const httpServer = createServer((req, res) => {
   }
   if (req.method === "GET" && pathname === "/healthz") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ status: "ok", rooms: rooms.size, connections: wss.clients.size }));
+    res.end(JSON.stringify({ status: "ok", rooms: rooms.size, teamRooms: teamRooms.size, connections: wss.clients.size }));
     return;
   }
   res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });

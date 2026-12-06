@@ -47,7 +47,7 @@ export function OverlayView() {
           </div>
         </>
       )}
-      <span className="font-mono text-[10px] ml-1" style={{ color: "#52525B" }}>typecheck</span>
+      <span className="font-mono text-[10px] ml-1" style={{ color: "#52525B" }}>KeyKO</span>
     </div>
   );
 }

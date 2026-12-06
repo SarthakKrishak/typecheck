@@ -1,5 +1,5 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
-import { BOT_TIERS, isSport, type FightStyle, type Sport } from "../game/rules";
+import { BOT_TIERS, isSport, isStyle, type FightStyle, type Sport } from "../game/rules";
 import type { Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
 import { ARENA_PROTO_V, connect, sanitizeSnapshot, type FightLink } from "./matchmaking";
@@ -76,7 +76,7 @@ function member(raw: unknown): TeamMember | null {
     id,
     name: str(o.name, 18) || "Fighter",
     color: /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1f2937",
-    style: (["boxer", "kicker", "brawler"] as const).includes(o.style as FightStyle) ? (o.style as FightStyle) : "brawler",
+    style: isStyle(o.style) ? o.style : "brawler",
     catchphrase: str(o.catchphrase, 48),
     cpu: typeof o.cpu === "string" && BOT_TIERS.some((t) => t.id === o.cpu) ? o.cpu : null,
     stats: { played: num(st.played), wins: num(st.wins), trophies: num(st.trophies), bestWpm: num(st.bestWpm) },

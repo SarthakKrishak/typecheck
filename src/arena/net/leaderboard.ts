@@ -1,5 +1,5 @@
 import { getRaceHttpUrl } from "../../lib/raceUrl";
-import { ARENAS, BOT_NAMES, INK_COLORS, arenaCpu, type FightStyle } from "../game/rules";
+import { ARENAS, BOT_NAMES, FIGHT_STYLES, INK_COLORS, arenaCpu, isStyle, type FightStyle } from "../game/rules";
 import { rng } from "../render/sketch";
 import { useArenaStore } from "../store/useArenaStore";
 
@@ -53,7 +53,7 @@ export function houseFighters(arenaId: number): LbPlayer[] {
   const next = ARENAS[arenaId + 1];
   const lo = a.min, hi = next ? next.min - 1 : a.min + 900;
   const r = rng(7919 * (arenaId + 1));
-  const styles: FightStyle[] = ["boxer", "kicker", "brawler"];
+  const styles = FIGHT_STYLES;
   // Unique names per arena: a seeded shuffle of the CPU roster.
   const names = [...BOT_NAMES].sort(() => r() - 0.5);
   const out: LbPlayer[] = [];
@@ -65,7 +65,7 @@ export function houseFighters(arenaId: number): LbPlayer[] {
       pid: `cpu-${arenaId}-${i}`,
       name: names[i % names.length]!,
       color: INK_COLORS[(arenaId + i) % INK_COLORS.length]!.hex,
-      style: styles[i % 3]!,
+      style: styles[i % styles.length]!,
       trophies, played, wins,
       // Same speed band the arena's CPU actually fights at (see ARENA_CPU).
       bestWpm: Math.round(arenaCpu(arenaId).wpm + (r() - 0.5) * 10),
@@ -96,7 +96,7 @@ export async function fetchBoard(arenaId: number, signal?: AbortSignal): Promise
           return [{
             pid: o.pid.slice(0, 32), name: o.name.slice(0, 18),
             color: /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1f2937",
-            style: (["boxer", "kicker", "brawler"] as const).includes(o.style as FightStyle) ? (o.style as FightStyle) : "brawler",
+            style: isStyle(o.style) ? o.style : "brawler",
             trophies: num(o.trophies), played: num(o.played), wins: num(o.wins), bestWpm: num(o.bestWpm),
           }];
         });

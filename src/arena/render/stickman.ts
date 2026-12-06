@@ -356,27 +356,30 @@ export class Fighter {
     const sd = this.seed * 100;
     const local: Pen = { ctx, boil: pen.boil, rough: 1.1 };
     const back = "#55555c";
+    // Build: the heavyweight is drawn in thick strokes, the ninja lean.
+    const w = this.style === "heavy" ? 1.35 : this.style === "ninja" ? 0.88 : 1;
     // Rear limbs (behind the body)
-    line(local, s.hip.x, s.hip.y, s.rk.x, s.rk.y, sd + 1, { width: 3, color: back });
-    line(local, s.rk.x, s.rk.y, s.rf.x, s.rf.y, sd + 2, { width: 3, color: back });
+    line(local, s.hip.x, s.hip.y, s.rk.x, s.rk.y, sd + 1, { width: 3 * w, color: back });
+    line(local, s.rk.x, s.rk.y, s.rf.x, s.rf.y, sd + 2, { width: 3 * w, color: back });
     this.foot(local, s.rf, s.rot, back);
-    line(local, s.sh.x, s.sh.y, s.re.x, s.re.y, sd + 4, { width: 3, color: back });
-    line(local, s.re.x, s.re.y, s.rh.x, s.rh.y, sd + 5, { width: 3, color: back });
+    line(local, s.sh.x, s.sh.y, s.re.x, s.re.y, sd + 4, { width: 3 * w, color: back });
+    line(local, s.re.x, s.re.y, s.rh.x, s.rh.y, sd + 5, { width: 3 * w, color: back });
     this.hand(local, s.re, s.rh, shade(this.color, -0.28), back, sd + 6, false);
     // Torso
-    line(local, s.hip.x, s.hip.y, s.neck.x, s.neck.y, sd + 7, { width: 3.6 });
+    line(local, s.hip.x, s.hip.y, s.neck.x, s.neck.y, sd + 7, { width: 3.6 * w });
     // Front leg
-    line(local, s.hip.x, s.hip.y, s.fk.x, s.fk.y, sd + 9, { width: 3.4 });
-    line(local, s.fk.x, s.fk.y, s.ff.x, s.ff.y, sd + 10, { width: 3.4 });
+    line(local, s.hip.x, s.hip.y, s.fk.x, s.fk.y, sd + 9, { width: 3.4 * w });
+    line(local, s.fk.x, s.fk.y, s.ff.x, s.ff.y, sd + 10, { width: 3.4 * w });
     this.foot(local, s.ff, s.rot, INK);
     if (this.sport === "kungfu") this.belt(local, s, sd + 8);
     else this.trunks(local, s, sd + 8, this.sport === "fencing" ? "#f4f1ea" : this.color);
+    if (this.style === "heavy") this.belly(local, s, sd + 30);
     // Head
     circle(local, s.head.x, s.head.y, HR, sd + 12, { fill: PAPER, width: 3 });
     this.face(local, s, t, sd);
     // Front arm (in front of everything)
-    line(local, s.sh.x, s.sh.y, s.fe.x, s.fe.y, sd + 14, { width: 3.4 });
-    line(local, s.fe.x, s.fe.y, s.fh.x, s.fh.y, sd + 15, { width: 3.4 });
+    line(local, s.sh.x, s.sh.y, s.fe.x, s.fe.y, sd + 14, { width: 3.4 * w });
+    line(local, s.fe.x, s.fe.y, s.fh.x, s.fh.y, sd + 15, { width: 3.4 * w });
     this.hand(local, s.fe, s.fh, this.color, INK, sd + 16, true);
     ctx.restore();
   }
@@ -484,6 +487,69 @@ export class Fighter {
     line(p, pts[0]!.x - ux * 1.5, pts[0]!.y - uy * 1.5, pts[1]!.x - ux * 1.5, pts[1]!.y - uy * 1.5, seed, { width: 2.6, color: fill === this.color ? "#f4f1ea" : this.color, passes: 1, rough: 0.3 });
   }
 
+  /** Ninja: a dark hood over the head with a paper eye slit (head-local, +x = face). */
+  private hood(p: Pen) {
+    const { ctx } = p;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, HR - 1.2, 0, Math.PI * 2);
+    ctx.fillStyle = "#26262c";
+    ctx.fill();
+    ctx.clip();
+    ctx.fillStyle = PAPER;
+    ctx.beginPath();
+    ctx.ellipse(6.5, 1.4, 6.5, 3.3, 0.06, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** Heavyweight: a spiky mohawk in the fighter's colour (head-local, -y = up). */
+  private mohawk(p: Pen, seed: number) {
+    const { ctx } = p;
+    ctx.fillStyle = this.color;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = -2.45 + i * 0.36; // from the back of the skull to the forehead
+      const r0 = HR - 1, r1 = HR + 6 + (i === 1 || i === 2 ? 2 : 0);
+      ctx.moveTo(Math.cos(a - 0.2) * r0, Math.sin(a - 0.2) * r0);
+      ctx.lineTo(Math.cos(a - 0.08) * r1, Math.sin(a - 0.08) * r1);
+      ctx.lineTo(Math.cos(a + 0.2) * r0, Math.sin(a + 0.2) * r0);
+    }
+    ctx.fill();
+    ctx.stroke();
+    // Stubble on the jaw
+    for (let i = 0; i < 5; i++) {
+      const a = 0.35 + i * 0.22;
+      circle(p, Math.cos(a) * (HR - 3), Math.sin(a) * (HR - 3), 0.55, seed + i, { fill: INK, width: 0.6, passes: 1 });
+    }
+  }
+
+  /** Heavyweight: a round gut hanging forward over the waistband. */
+  private belly(p: Pen, s: Skeleton, seed: number) {
+    const { ctx } = p;
+    const ux = s.neck.x - s.hip.x, uy = s.neck.y - s.hip.y;
+    const l = Math.hypot(ux, uy) || 1;
+    const dx = ux / l, dy = uy / l; // up the torso
+    const fx = -dy, fy = dx; // toward the opponent
+    const cx = s.hip.x + dx * 16 + fx * 5, cy = s.hip.y + dy * 16 + fy * 5;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.atan2(dy, dx));
+    ctx.fillStyle = PAPER;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 12.5, 9.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.restore();
+    // Navel
+    circle(p, cx + fx * 4.5 - dx * 2, cy + fy * 4.5 - dy * 2, 1.1, seed + 1, { fill: INK, width: 0.8, passes: 1 });
+  }
+
   /** Boot: a small inked shoe pointing forward. */
   private foot(p: Pen, at: Pt, rot: number, color: string) {
     const { ctx } = p;
@@ -508,11 +574,17 @@ export class Fighter {
     ctx.save();
     ctx.translate(hx, hy);
     ctx.rotate(a);
-    // Headband + flapping tails (behind the head = -x)
     const wave = Math.sin(t * 14 + this.seed) * 2.5;
-    line(p, -10.5, -4, 10.5, -5, sd + 20, { width: 4, color: this.color, passes: 1, rough: 0.5 });
-    line(p, -10, -4, -24, -1 + wave, sd + 21, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
-    line(p, -10, -3, -21, 6 - wave, sd + 22, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
+    if (this.style === "heavy") {
+      this.mohawk(p, sd + 20);
+    } else {
+      if (this.style === "ninja") this.hood(p);
+      // Headband + flapping tails (behind the head = -x); the ninja's scarf trails longer.
+      const tail = this.style === "ninja" ? 1.45 : 1;
+      line(p, -10.5, -4, 10.5, -5, sd + 20, { width: 4, color: this.color, passes: 1, rough: 0.5 });
+      line(p, -10, -4, -10 - 14 * tail, -1 + wave * tail, sd + 21, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
+      line(p, -10, -3, -10 - 11 * tail, 6 - wave * tail, sd + 22, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
+    }
     if (this.sport === "fencing") {
       // Fencing mask: dark mesh over the face, white bib under the chin.
       ctx.save();
@@ -559,7 +631,7 @@ export class Fighter {
       ctx.arc(5.5, 1.5, 1.9, 0, Math.PI * 2);
       ctx.fill();
       // Determined brow, slanting down toward the opponent
-      line(p, 1.5, -2.5, 9, -0.5, sd + 26, { width: 2, passes: 1, rough: 0.4 });
+      line(p, 1.5, -2.5, 9, -0.5, sd + 26, { width: this.style === "heavy" ? 2.9 : 2, passes: 1, rough: 0.4 });
       line(p, 4, 7, 9, 6.5, sd + 27, { width: 1.4, passes: 1, rough: 0.3 });
     }
     ctx.restore();

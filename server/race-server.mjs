@@ -224,7 +224,7 @@ let fightSeq = 0;
 function arenaProfile(p) {
   const o = p && typeof p === "object" ? p : {};
   const color = /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#e63946";
-  const style = ["boxer", "kicker", "brawler"].includes(o.style) ? o.style : "brawler";
+  const style = TT_STYLES.includes(o.style) ? o.style : "brawler";
   return { name: sanitizeName(o.name).slice(0, 18), color, style, catchphrase: cleanStr(o.catchphrase, 48).replace(/\p{Cc}/gu, "") };
 }
 
@@ -419,14 +419,14 @@ const TT_BOT_NAMES = [
   "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam", "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
 ];
 const TT_COLORS = ["#e63946", "#1d4ed8", "#15803d", "#ea580c", "#7e22ce", "#1f2937"];
-const TT_STYLES = ["boxer", "kicker", "brawler"];
+const TT_STYLES = ["boxer", "kicker", "brawler", "ninja", "heavy"];
 const teamRooms = new Map(); // CODE -> room
 let ttSeq = 0;
 
 // Damage rules mirrored from src/arena/game/rules.ts (wordAttack) for server CPUs.
 const r1 = (n) => Math.round(n * 10) / 10;
-const TT_HEAVY = { boxer: ["uppercut", "hook", "uppercut"], kicker: ["kick", "kick", "uppercut"], brawler: ["kick", "uppercut", "hook"] };
-const TT_LIGHT = { boxer: ["jab", "cross", "jab", "hook"], kicker: ["jab", "kick", "cross"], brawler: ["jab", "cross", "hook", "kick"] };
+const TT_HEAVY = { boxer: ["uppercut", "hook", "uppercut"], kicker: ["kick", "kick", "uppercut"], brawler: ["kick", "uppercut", "hook"], ninja: ["kick", "hook", "kick", "uppercut"], heavy: ["hook", "uppercut", "hook"] };
+const TT_LIGHT = { boxer: ["jab", "cross", "jab", "hook"], kicker: ["jab", "kick", "cross"], brawler: ["jab", "cross", "hook", "kick"], ninja: ["jab", "jab", "kick", "cross", "jab", "kick"], heavy: ["cross", "hook", "cross", "uppercut"] };
 function ttAttack(word, combo, style, n) {
   const base = 1 + 0.35 * Math.min(12, word.length);
   if (combo > 0 && combo % 10 === 0) return { kind: "special", dmg: r1(base * 2.5), heavy: true };

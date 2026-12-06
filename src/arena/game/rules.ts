@@ -12,7 +12,9 @@ export const HEAVY_AT = 5;
 export const SPECIAL_EVERY = 10;
 
 export type AttackKind = "jab" | "cross" | "hook" | "kick" | "uppercut" | "special";
-export type FightStyle = "boxer" | "kicker" | "brawler";
+export type FightStyle = "boxer" | "kicker" | "brawler" | "ninja" | "heavy";
+export const FIGHT_STYLES: readonly FightStyle[] = ["boxer", "kicker", "brawler", "ninja", "heavy"];
+export const isStyle = (v: unknown): v is FightStyle => (FIGHT_STYLES as readonly unknown[]).includes(v);
 
 /* ── Sports ──────────────────────────────────────────────────────────
    Every sport uses the same damage rules (so mixed matchmaking is fair);
@@ -61,6 +63,8 @@ export function wordAttack(word: string, combo: number, style: FightStyle, n: nu
       boxer: ["uppercut", "hook", "uppercut"],
       kicker: ["kick", "kick", "uppercut"],
       brawler: ["kick", "uppercut", "hook"],
+      ninja: ["kick", "hook", "kick", "uppercut"],
+      heavy: ["hook", "uppercut", "hook"],
     };
     const list = heavyMoves[style];
     return { kind: list[n % list.length]!, dmg: round1(base * 1.5), heavy: true };
@@ -69,6 +73,8 @@ export function wordAttack(word: string, combo: number, style: FightStyle, n: nu
     boxer: ["jab", "cross", "jab", "hook"],
     kicker: ["jab", "kick", "cross"],
     brawler: ["jab", "cross", "hook", "kick"],
+    ninja: ["jab", "jab", "kick", "cross", "jab", "kick"],
+    heavy: ["cross", "hook", "cross", "uppercut"],
   };
   const list = lightMoves[style];
   return { kind: list[n % list.length]!, dmg: round1(base), heavy: false };
@@ -166,4 +172,6 @@ export const STYLES: { id: FightStyle; label: string; blurb: string }[] = [
   { id: "boxer", label: "Boxer", blurb: "Jabs, crosses and uppercuts." },
   { id: "kicker", label: "Kicker", blurb: "Long legs, longer reach." },
   { id: "brawler", label: "Brawler", blurb: "A bit of everything." },
+  { id: "ninja", label: "Ninja", blurb: "Masked, quick, kicks from nowhere." },
+  { id: "heavy", label: "Heavyweight", blurb: "Big belly, sledgehammer hooks." },
 ];

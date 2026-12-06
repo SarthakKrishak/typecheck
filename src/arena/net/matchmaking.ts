@@ -1,6 +1,6 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
 import { COMMON_WORDS } from "../../data/words";
-import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, INK_COLORS, isSport, type BotTier, type FightStyle, type Sport } from "../game/rules";
+import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, FIGHT_STYLES, INK_COLORS, isSport, isStyle, type BotTier, type FightStyle, type Sport } from "../game/rules";
 import { houseFighters } from "./leaderboard";
 import { emptySnapshot, type Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
@@ -119,7 +119,7 @@ export function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
   return {
     name: pick(BOT_NAMES),
     color: pick(colors).hex,
-    style: pick(["boxer", "kicker", "brawler"] as const),
+    style: pick(FIGHT_STYLES),
     catchphrase: pick(CPU_LINES),
     stats: null,
     isBot: true,
@@ -268,7 +268,7 @@ export async function searchMatch(opts: {
         const opp: Opponent = {
           name: clean(o.name, 18) || "Challenger",
           color: /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1d4ed8",
-          style: (["boxer", "kicker", "brawler"] as const).includes(o.style) ? o.style : "brawler",
+          style: isStyle(o.style) ? o.style : "brawler",
           catchphrase: clean(o.catchphrase, 48),
           stats: { played: n(st.played), wins: n(st.wins), trophies: n(st.trophies), bestWpm: n(st.bestWpm) },
           isBot: false,

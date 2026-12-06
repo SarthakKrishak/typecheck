@@ -1433,6 +1433,8 @@ export class ShowcaseScene implements Scene {
         boxer: ["jab", "cross", "hook", "uppercut"],
         kicker: ["kick", "jab", "kick", "cross"],
         brawler: ["jab", "kick", "uppercut", "cross", "hook"],
+        ninja: ["jab", "jab", "kick", "cross", "kick"],
+        heavy: ["hook", "cross", "uppercut"],
       };
       const list = moves[this.fighter.style];
       this.fighter.play(attackClip(list[this.moveIdx++ % list.length]!, this.fighter.sport));

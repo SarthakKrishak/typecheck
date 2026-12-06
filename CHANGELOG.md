@@ -2,6 +2,14 @@
 
 All notable changes to KeyKO (formerly Typecheck) are documented here.
 
+## [Unreleased]
+
+### Added
+- Two new fighters: **Ninja** (dark hood with an eye slit, long scarf tails,
+  lean build, quick jabs and kicks) and **Heavyweight** (mohawk, stubble, a gut
+  over the waistband, thick strokes, hook and uppercut heavy). Damage rules are
+  unchanged, so every style stays equally fair.
+
 ## [1.1.0] — 2026-12-06
 
 ### Added

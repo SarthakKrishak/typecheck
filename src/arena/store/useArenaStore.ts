@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { arenaFor, isSport, trophyDelta, type FightStyle, type Sport } from "../game/rules";
+import { arenaFor, isSport, isStyle, trophyDelta, type FightStyle, type Sport } from "../game/rules";
 
 /* ═══════════════════════════════════════════════════════════════════
    Arena player store — profile + career, persisted in localStorage.
@@ -175,6 +175,7 @@ export const useArenaStore = create<State>()(
         // Fill in fields added after a save was written (e.g. sport).
         const profile = { ...current.profile, ...(p.profile ?? {}) };
         if (!isSport(profile.sport)) profile.sport = "boxing";
+        if (!isStyle(profile.style)) profile.style = "brawler";
         return { ...current, ...p, profile, audio };
       },
       partialize: (s) => ({ clientId: s.clientId, profile: s.profile, career: s.career, history: s.history, audio: s.audio }),

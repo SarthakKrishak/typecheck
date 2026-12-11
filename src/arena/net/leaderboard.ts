@@ -1,4 +1,5 @@
 import { getRaceHttpUrl } from "../../lib/raceUrl";
+import { sha256Hex } from "../../lib/sha256";
 import { ARENAS, BOT_NAMES, FIGHT_STYLES, INK_COLORS, arenaCpu, isStyle, type FightStyle } from "../game/rules";
 import { rng } from "../render/sketch";
 import { useArenaStore } from "../store/useArenaStore";
@@ -30,22 +31,23 @@ export type Board = { live: boolean; players: LbPlayer[]; total: number };
 const cache = new Map<number, { at: number; board: Board }>();
 const FRESH_MS = 20_000;
 
-/** Public id = sha256(clientId)[0:16], same as the server computes. */
+/**
+ * Public id = sha256(clientId)[0:16], same as the server computes. Works on
+ * plain-HTTP LAN origins too (JS fallback when crypto.subtle is missing).
+ */
 let myPid: Promise<string> | null = null;
 export function publicId(): Promise<string> {
   if (!myPid) {
     const id = useArenaStore.getState().clientId;
-    myPid = (async () => {
-      try {
-        const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(id));
-        return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
-      } catch {
-        return "";
-      }
-    })();
+    myPid = sha256Hex(id).then((h) => h.slice(0, 16), () => "");
   }
   return myPid;
 }
+
+/** Your row as the arena server recorded it (refereed ranked bouts only). */
+export type ServerRecord = { trophies: number; played: number; wins: number; bestWpm: number };
+let serverMe: ServerRecord | null = null;
+export const serverRecord = () => serverMe;
 
 /** Deterministic CPU fighters living in an arena's trophy band. */
 export function houseFighters(arenaId: number): LbPlayer[] {
@@ -111,7 +113,12 @@ export async function fetchBoard(arenaId: number, signal?: AbortSignal): Promise
 }
 
 let submitTimer = 0;
-/** Push your current record to the server (debounced; ranked players only). */
+/**
+ * Sync your name / colour / style to your leaderboard row (debounced).
+ * Trophies and results are recorded by the arena server itself when a
+ * refereed ranked bout ends, so they aren't sent; the reply carries the
+ * server's numbers for your row.
+ */
 export function submitStats(delay = 1200) {
   window.clearTimeout(submitTimer);
   submitTimer = window.setTimeout(() => {
@@ -127,12 +134,15 @@ export function submitStats(delay = 1200) {
         name: s.profile.name.trim(),
         color: s.profile.color,
         style: s.profile.style,
-        trophies: s.career.trophies,
-        played: s.career.played,
-        wins: s.career.wins,
-        bestWpm: s.career.bestWpm,
       }),
       keepalive: true,
-    }).catch(() => { /* offline: try again next time */ });
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: unknown) => {
+        const o = (j ?? {}) as Record<string, unknown>;
+        const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
+        serverMe = o.listed === true ? { trophies: num(o.trophies), played: num(o.played), wins: num(o.wins), bestWpm: num(o.bestWpm) } : null;
+      })
+      .catch(() => { /* offline: try again next time */ });
   }, delay);
 }

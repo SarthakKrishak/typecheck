@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { arenaFor, nextArena } from "../game/rules";
+import { arenaFor, nextArena, type Sport } from "../game/rules";
 import { DEFAULT_AUDIO, useArenaStore, type AudioChannel, type Career, type PublicStats } from "../store/useArenaStore";
 import { previewChannel } from "../lib/sfx";
 
@@ -142,8 +142,19 @@ export function FistIcon({ className }: { className?: string }) {
   );
 }
 
-/** Boxing glove / kung fu belt / fencing épée. */
-export function SportIcon({ sport, className }: { sport: "boxing" | "kungfu" | "fencing"; className?: string }) {
+/** Boxing glove / kung fu belt / fencing épée / archery bow and arrow. */
+export function SportIcon({ sport, className }: { sport: Sport; className?: string }) {
+  if (sport === "archery") {
+    return (
+      <svg viewBox="0 0 48 48" className={className} aria-hidden>
+        <path {...ink} d="M14 6 C30 12 30 36 14 42" stroke="#a0672f" strokeWidth={3.4} />
+        <path {...ink} d="M14 6 L14 42" strokeWidth={1.4} />
+        <path {...ink} d="M8 24 H40" />
+        <path {...ink} fill="#6b7280" d="M40 24 L34 20 L34 28 Z" />
+        <path {...ink} fill="#ea580c" d="M8 24 L4 19 L11 21 Z M8 24 L4 29 L11 27 Z" />
+      </svg>
+    );
+  }
   if (sport === "boxing") {
     return (
       <svg viewBox="0 0 48 48" className={className} aria-hidden>

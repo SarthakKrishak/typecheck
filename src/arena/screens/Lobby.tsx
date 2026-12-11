@@ -129,7 +129,7 @@ export function Lobby({
 
           <div className="mt-5">
             <span className="a-label" id="sport-label">Sport</span>
-            <div role="radiogroup" aria-labelledby="sport-label" className="grid grid-cols-3 gap-3">
+            <div role="radiogroup" aria-labelledby="sport-label" className="grid grid-cols-2 gap-3">
               {SPORTS.map((sp) => (
                 <button
                   key={sp.id}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { arenaFor, nextArena } from "../game/rules";
-import { cachedBoard, fetchBoard, houseFighters, publicId, type Board, type LbPlayer } from "../net/leaderboard";
+import { cachedBoard, fetchBoard, houseFighters, publicId, serverRecord, type Board, type LbPlayer } from "../net/leaderboard";
 import { useArenaStore } from "../store/useArenaStore";
 import { TrophyIcon } from "./ui";
 
@@ -31,11 +31,16 @@ export function Leaderboard() {
   }, [arena.id]);
 
   const rows = useMemo(() => {
-    const me: LbPlayer = {
-      pid: pid || "me", name: profile.name.trim() || "You", color: profile.color, style: profile.style,
-      trophies, played: career.played, wins: career.wins, bestWpm: career.bestWpm, you: true,
-    };
-    const real = (board?.players ?? []).filter((p) => p.pid !== pid);
+    const players = board?.players ?? [];
+    // Your row as the server ranks it when it's on this board; otherwise your local career.
+    const listed = pid ? players.find((p) => p.pid === pid) : undefined;
+    const me: LbPlayer = listed
+      ? { ...listed, name: profile.name.trim() || listed.name, color: profile.color, style: profile.style, you: true }
+      : {
+        pid: pid || "me", name: profile.name.trim() || "You", color: profile.color, style: profile.style,
+        trophies, played: career.played, wins: career.wins, bestWpm: career.bestWpm, you: true,
+      };
+    const real = players.filter((p) => !pid || p.pid !== pid);
     const all = [...real, ...houseFighters(arena.id), me];
     all.sort((a, b) => b.trophies - a.trophies || b.wins - a.wins || (a.you ? -1 : b.you ? 1 : 0));
     return all;
@@ -82,6 +87,15 @@ export function Leaderboard() {
           : "Showing you and the CPU house fighters. Live rankings appear when the arena server is online."}
         {career.played === 0 && " Win a ranked bout to get on the board."}
       </p>
+      {board?.live && (() => {
+        const rec = serverRecord();
+        return (
+          <p className="mt-1 text-sm a-muted">
+            Live rankings count ranked bouts refereed by the arena server
+            {rec && rec.trophies !== trophies ? <> (yours: <b>{rec.trophies} 🏆</b> from {rec.played} bouts; offline bouts only count on this device)</> : null}.
+          </p>
+        );
+      })()}
     </section>
   );
 }

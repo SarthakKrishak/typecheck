@@ -18,6 +18,9 @@ import { useSettingsStore } from "./store/useSettingsStore";
 import { useHistoryStore } from "./store/useHistoryStore";
 import type { Result } from "./engine/stats";
 
+/** From package.json, injected by vite.config.ts. */
+const APP_VERSION = String(import.meta.env.VITE_APP_VERSION ?? "");
+
 const ResultView = lazy(() => import("./components/Result").then((m) => ({ default: m.ResultView })));
 const RaceSection = lazy(() => import("./components/Race").then((m) => ({ default: m.RaceSection })));
 const Wrapped = lazy(() => import("./components/Wrapped").then((m) => ({ default: m.Wrapped })));
@@ -139,7 +142,9 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [result, view, tour.open]);
+  const completedRuns = useRef(0);
   const handleResult = (r: Result) => {
+    completedRuns.current += 1;
     setResult(r);
     addResult(r);
     // Record the daily streak FIRST so badge evaluation sees the fresh streak
@@ -158,7 +163,10 @@ export default function App() {
   // Adaptive Lab — auto adjusts next test when enabled.
   // Cooldown: at most one adjustment per 3 new runs, so alternating
   // accuracies can't oscillate the settings back and forth every run.
-  const lastAdaptiveAt = useRef(0);
+  // Counted in runs finished this session, not history.length: the history
+  // store keeps at most 200 results, so its length stops growing and the
+  // cooldown below would never clear again.
+  const lastAdaptiveAt = useRef<number | null>(null);
   const adaptive = useSettingsStore((s) => s.adaptive);
   const setWords = useSettingsStore((s) => s.setWords);
   const setTime = useSettingsStore((s) => s.setTime);
@@ -167,20 +175,22 @@ export default function App() {
   useEffect(() => {
     if (!adaptive || history.length < 2) return;
     // Cooldown gate: wait for 3 fresh runs between adjustments.
-    if (history.length - lastAdaptiveAt.current < 3 && lastAdaptiveAt.current !== 0) return;
+    const runs = completedRuns.current;
+    if (lastAdaptiveAt.current !== null && runs - lastAdaptiveAt.current < 3) return;
     const last = history[0];
     const prev = history[1];
     const last3 = history.slice(0, 3);
     const cur = useSettingsStore.getState();
     if (last.accuracy < 92 && prev.accuracy < 92) {
-      if (last.mode === "words" && cur.words !== 10) { setWords(10); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = history.length; }
-      else if (last.mode === "time" && cur.time !== 15) { setTime(15); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = history.length; }
+      if (last.mode === "words" && cur.words !== 10) { setWords(10); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = runs; }
+      else if (last.mode === "time" && cur.time !== 15) { setTime(15); if (cur.punctuation) setPunct(); lastAdaptiveAt.current = runs; }
     }
-    if (last3.length === 3 && last3.every((r) => r.accuracy > 97 && r.consistency > 96)) {
-      if (last.mode === "words" && cur.words === 10) { setWords(25); lastAdaptiveAt.current = history.length; }
-      else if (last.mode === "words" && cur.words === 25) { setWords(50); setPunctOn(); lastAdaptiveAt.current = history.length; }
-      else if (last.mode === "time" && cur.time === 15) { setTime(30); lastAdaptiveAt.current = history.length; }
-      else if (last.mode === "time" && cur.time === 30) { setTime(60); setPunctOn(); lastAdaptiveAt.current = history.length; }
+    // Consistency is per-second raw speed (Monkeytype style): 85%+ is very steady typing.
+    if (last3.length === 3 && last3.every((r) => r.accuracy > 97 && r.consistency > 85)) {
+      if (last.mode === "words" && cur.words === 10) { setWords(25); lastAdaptiveAt.current = runs; }
+      else if (last.mode === "words" && cur.words === 25) { setWords(50); setPunctOn(); lastAdaptiveAt.current = runs; }
+      else if (last.mode === "time" && cur.time === 15) { setTime(30); lastAdaptiveAt.current = runs; }
+      else if (last.mode === "time" && cur.time === 30) { setTime(60); setPunctOn(); lastAdaptiveAt.current = runs; }
     }
   }, [history, adaptive, setWords, setTime]);
 
@@ -255,7 +265,7 @@ export default function App() {
                 Type faster. Race anyone. Own your numbers.
               </p>
               <div className="flex items-center gap-2 mt-4">
-                <span className="text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>v1.0.0</span>
+                <span className="text-[10px] font-semibold tracking-wide px-2 py-0.5 rounded border" style={{ background: "var(--bg-muted)", borderColor: "var(--border)", color: "var(--text-dim)" }}>v{APP_VERSION}</span>
               </div>
             </div>
 

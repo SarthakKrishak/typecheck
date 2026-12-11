@@ -1,5 +1,5 @@
-import { burst, hatch, HIGHLIGHT, INK, line, MARKER_RED, PAPER, PENCIL, rect, rng, text, type Pen } from "./sketch";
-import { attackClip, CLIPS, Fighter, shade } from "./stickman";
+import { burst, circle, hatch, HIGHLIGHT, INK, line, MARKER_RED, PAPER, PENCIL, rect, rng, text, type Pen } from "./sketch";
+import { arrowHead, attackClip, CLIPS, Fighter, fletching, shade } from "./stickman";
 import { SPORT_SHOUTS, type AttackKind, type FightStyle, type Side, type Sport } from "../game/rules";
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -38,7 +38,11 @@ type Fx =
   | { k: "ink"; x: number; y: number; vx: number; vy: number; t0: number; dur: number; r: number; color: string }
   | { k: "speed"; t0: number; dur: number; dir: 1 | -1; y: number }
   | { k: "flash"; x: number; y: number; t0: number; dur: number; r: number }
-  | { k: "confetti"; x: number; y: number; vx: number; vy: number; t0: number; dur: number; color: string; spin: number };
+  | { k: "confetti"; x: number; y: number; vx: number; vy: number; t0: number; dur: number; color: string; spin: number }
+  /** Archery: an arrow in flight from (x0,y0) to (x1,y1), bowed upward by `arc` px. */
+  | { k: "arrow"; x0: number; y0: number; x1: number; y1: number; arc: number; t0: number; dur: number; color: string }
+  /** Archery misfire: the arrow slips off the string and tumbles to the floor. */
+  | { k: "flop"; x: number; y: number; dir: 1 | -1; t0: number; dur: number; color: string };
 
 const SIGNS = ["KO!", "TYPE!", "WPM!", "GO!", "100+", "ASDF", "QWERTY", "CTRL+Z", "♥", "NO TYPOS", "JKL;", "FASTER!", "SPACEBAR!", "HOME ROW"];
 /** Bright poster boards so signs read against the dark, hazy stands. */
@@ -74,6 +78,12 @@ const BENCH_GROUND = 478;
 const BENCH_SCALE = 1.22;
 
 export type ImpactInfo = { by: Side; kind: AttackKind; dmg: number; heavy: boolean; ko: boolean };
+export type ReleaseInfo = { by: Side; kind: AttackKind; heavy: boolean };
+
+/** Distance from centre to each fighter's mark, per sport (blade / bow reach). */
+const SPORT_GAP: Record<Sport, number> = { boxing: 66, kungfu: 66, fencing: 112, archery: 200 };
+/** Arrow lift by move (px at mid-flight): lobs drop in, snap shots fly flat. */
+const ARROW_ARC: Partial<Record<AttackKind, number>> = { jab: 6, cross: 3, hook: 78, kick: 5, uppercut: 0, special: 14 };
 
 /** A pre-rendered label (name plate) at device resolution. */
 type Sprite = { c: HTMLCanvasElement; w: number; h: number };
@@ -126,6 +136,8 @@ export class ArenaScene implements Scene {
   excitement = 0.15;
   onImpact?: (info: ImpactInfo) => void;
   onStumble?: (by: Side) => void;
+  /** Archery: an arrow just left the bow (fires before onImpact). */
+  onRelease?: (info: ReleaseInfo) => void;
 
   private fans: Fan[] = [];
   private tiers: Fan[][] = [];
@@ -189,7 +201,7 @@ export class ArenaScene implements Scene {
     this.sport = sport;
     this.left.sport = this.right.sport = sport;
     for (const b of [this.bench.L, this.bench.R]) if (b) { b.f.sport = sport; b.f.reset(); }
-    const gap = sport === "fencing" ? 112 : 66;
+    const gap = SPORT_GAP[sport];
     this.left.homeX = W / 2 - gap;
     this.right.homeX = W / 2 + gap;
     this.left.reset();
@@ -273,6 +285,25 @@ export class ArenaScene implements Scene {
     const clip = attackClip(kind, this.sport);
     atk.play(clip);
     atk.setExpression("focus", 400);
+    if (clip.releaseAt != null && clip.impactAt != null) {
+      // Ranged: the arrow leaves the bow, then flies to land exactly at impactAt.
+      const flight = clip.impactAt - clip.releaseAt;
+      this.after(clip.releaseAt, () => {
+        if (atk.down || def.down) return;
+        const from = atk.bowGrip(GROUND);
+        const to = def.target(GROUND, kind !== "kick");
+        const arc = ARROW_ARC[kind] ?? 6;
+        // The special is a fanned three-arrow volley.
+        const volley = kind === "special" ? [0, 1, 2] : [0];
+        for (const i of volley) {
+          this.fx.push({
+            k: "arrow", x0: from.x, y0: from.y, x1: to.x, y1: to.y + (i - 1) * 9 * (volley.length > 1 ? 1 : 0),
+            arc: arc + i * 16, t0: this.now + i * 16, dur: flight, color: atk.color,
+          });
+        }
+        this.onRelease?.({ by, kind, heavy });
+      });
+    }
     this.after(clip.impactAt ?? 150, () => {
       if (def.down) return;
       const at = def.target(GROUND, kind !== "kick");
@@ -285,7 +316,8 @@ export class ArenaScene implements Scene {
         def.play(heavy ? CLIPS.hitHeavy! : CLIPS.hit!);
         def.setExpression("hurt", heavy ? 600 : 380);
       }
-      const shouts = opts.ko ? [this.sport === "fencing" ? "TOUCHÉ! K.O.!" : "K.O.!"] : SPORT_SHOUTS[this.sport][kind];
+      const koShout = this.sport === "fencing" ? "TOUCHÉ! K.O.!" : this.sport === "archery" ? "BULLSEYE! K.O.!" : "K.O.!";
+      const shouts = opts.ko ? [koShout] : SPORT_SHOUTS[this.sport][kind];
       if (this.sport === "fencing") { this.lampAt = this.now; this.lampSide = by; }
       this.fx.push({
         k: "impact", x: at.x + (by === "L" ? 8 : -8), y: at.y - 6, t0: this.now, dur: big ? 800 : heavy ? 520 : 420,
@@ -324,8 +356,15 @@ export class ArenaScene implements Scene {
       f.setExpression("hurt", 500);
     }
     const head = f.target(GROUND, true);
+    if (this.sport === "archery") {
+      // String slip: the nocked arrow flops out of the bow onto the floor.
+      const grip = f.bowGrip(GROUND);
+      f.arrowOff = 700;
+      this.fx.push({ k: "flop", x: grip.x, y: grip.y, dir: f.facing, t0: this.now, dur: 1100, color: f.color });
+    }
     this.fx.push({
-      k: "impact", x: head.x, y: head.y - 55, t0: this.now, dur: 650, label: opts.ko ? "OOF!" : "TYPO!",
+      k: "impact", x: head.x, y: head.y - 55, t0: this.now, dur: 650,
+      label: opts.ko ? "OOF!" : this.sport === "archery" ? "MISFIRE!" : "TYPO!",
       size: 30, seed: this.fxSeed++, rot: (Math.random() - 0.5) * 0.4, fill: "#ffd6dc",
     });
     if (dmg > 0) this.fx.push({ k: "dmg", x: head.x, y: head.y - 20, t0: this.now, dur: 900, label: `-${Math.round(dmg)}`, color: MARKER_RED });
@@ -586,6 +625,7 @@ export class ArenaScene implements Scene {
 
     if (this.sport === "boxing") this.paintRingBack(pen);
     else if (this.sport === "kungfu") this.paintDojoBack(pen);
+    else if (this.sport === "archery") this.paintRangeBack(pen, t);
     else this.paintPisteBack(pen);
     yield;
     for (const f of this.standers) if (!this.benched(f)) this.drawStanding(pen, f, t);
@@ -825,10 +865,115 @@ export class ArenaScene implements Scene {
     }
   }
 
-  /** Front face of the dojo stage or fencing floor (no ropes). */
+  /**
+   * Archery range: a mown turf lane with yardage lines and a shooting mark
+   * under each archer, straw bales with target faces at both ends, and wind
+   * flags that flutter (the back layer repaints ~12×/s with `t`).
+   */
+  private paintRangeBack(pen: Pen, t: number) {
+    const { ctx } = pen;
+    const bl = BL - 70, br = BR + 70, fl = FL - 80, fr = FR + 80;
+    const at = (k: number, y: number) => {
+      const f = (y - MAT_BACK_Y) / (MAT_FRONT_Y - MAT_BACK_Y);
+      return (bl + (br - bl) * k) * (1 - f) + (fl + (fr - fl) * k) * f;
+    };
+    // Turf with mowing stripes (perspective strips across the lane)
+    const strips = 12;
+    for (let i = 0; i < strips; i++) {
+      const k0 = i / strips, k1 = (i + 1) / strips;
+      ctx.fillStyle = i % 2 ? "#9fc46c" : "#93b960";
+      ctx.beginPath();
+      ctx.moveTo(at(k0, MAT_BACK_Y), MAT_BACK_Y); ctx.lineTo(at(k1, MAT_BACK_Y), MAT_BACK_Y);
+      ctx.lineTo(at(k1, MAT_FRONT_Y), MAT_FRONT_Y); ctx.lineTo(at(k0, MAT_FRONT_Y), MAT_FRONT_Y);
+      ctx.closePath(); ctx.fill();
+    }
+    // Soft pool of light down the lane
+    const pool = ctx.createRadialGradient(480, 402, 10, 480, 402, 320);
+    pool.addColorStop(0, "rgba(255,250,215,0.4)");
+    pool.addColorStop(1, "rgba(255,250,215,0)");
+    ctx.fillStyle = pool;
+    ctx.fillRect(fl, MAT_BACK_Y, fr - fl, MAT_FRONT_Y - MAT_BACK_Y);
+    hatch(pen, fl, MAT_BACK_Y, fr - fl, MAT_FRONT_Y - MAT_BACK_Y, 9, 9800, { alpha: 0.12, color: "#2f4a1c" });
+    // Yardage lines across the lane, labelled on the far edge
+    const marks: [number, string][] = [[0.16, "30"], [0.28, "20"], [0.4, "10"], [0.5, "MID"], [0.6, "10"], [0.72, "20"], [0.84, "30"]];
+    ctx.strokeStyle = "rgba(255,255,255,0.8)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (const [k] of marks) { ctx.moveTo(at(k, MAT_BACK_Y), MAT_BACK_Y + 1); ctx.lineTo(at(k, MAT_FRONT_Y), MAT_FRONT_Y - 1); }
+    ctx.stroke();
+    for (const [k, label] of marks) text(pen, label, at(k, MAT_BACK_Y), MAT_BACK_Y - 6, { size: 9, color: "#f8fafc", font: "'Courier Prime', monospace" });
+    // A shooting mark (white bar) under each archer
+    for (const side of [-1, 1]) {
+      const x = W / 2 + side * SPORT_GAP.archery;
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.fillRect(x - 22, GROUND - 3, 44, 5);
+      rect(pen, x - 22, GROUND - 3, 44, 5, 9810 + side, { width: 1, rough: 0.4 });
+    }
+    line(pen, bl, MAT_BACK_Y, br, MAT_BACK_Y, 9815, { width: 2 });
+    // Straw bales with target faces at both ends
+    for (const [x, seed] of [[118, 9820], [842, 9830]] as const) {
+      const bw = 74, bh = 46, by = MAT_BACK_Y + 4 - bh;
+      ctx.fillStyle = "#e3c46b";
+      ctx.fillRect(x - bw / 2, by, bw, bh);
+      hatch(pen, x - bw / 2, by, bw, bh, 4, seed, { alpha: 0.35, color: "#8a6a1f" });
+      rect(pen, x - bw / 2, by, bw, bh, seed + 1, { width: 2 });
+      line(pen, x - bw / 2, by + bh / 2, x + bw / 2, by + bh / 2, seed + 2, { width: 1.2, color: "#8a6a1f", passes: 1 });
+      const ringColors = ["#f8fafc", "#1f2937", "#2563eb", "#dc2626", "#ffd23f"];
+      ringColors.forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.beginPath(); ctx.arc(x, by + bh / 2 - 2, 19 - i * 3.6, 0, Math.PI * 2); ctx.fill();
+      });
+      circle(pen, x, by + bh / 2 - 2, 19, seed + 3, { width: 1.8, passes: 1 });
+      // A few arrows already in the bale
+      for (const [ox, oy, a] of [[-7, -6, -0.4], [9, 4, 0.3], [2, 9, 0.05]] as const) {
+        const sx = x + ox, sy = by + bh / 2 - 2 + oy;
+        const dx = Math.cos(a), dy = Math.sin(a);
+        line(pen, sx, sy, sx - dx * 18, sy - dy * 18 - 4, seed + 5 + ox, { width: 1.5, passes: 1, rough: 0.2 });
+        fletching(ctx, sx - dx * 18, sy - dy * 18 - 4, dx, dy, ox < 0 ? this.left.color : this.right.color, 0.8);
+      }
+    }
+    // Wind flags on poles behind the lane
+    for (const [x, color, seed] of [[352, "#ffd23f", 9840], [608, "#ef4444", 9850]] as const) {
+      line(pen, x, MAT_BACK_Y, x, 292, seed, { width: 2.2, color: "#4b4741" });
+      const flap = (k: number) => Math.sin(t * 6 + k * 3 + x) * 5 * k;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x, 294);
+      ctx.quadraticCurveTo(x + 18, 296 + flap(0.5), x + 38, 302 + flap(1));
+      ctx.quadraticCurveTo(x + 18, 308 + flap(0.5), x, 314);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+  }
+
+  /** Front face of the dojo stage, fencing floor or archery berm (no ropes). */
   private paintStageFront(pen: Pen) {
     const { ctx } = pen;
     const top = MAT_FRONT_Y, bot = 482;
+    if (this.sport === "archery") {
+      const fl = FL - 80, fr = FR + 80;
+      ctx.fillStyle = "#7da552";
+      ctx.fillRect(fl, top, fr - fl, 16);
+      ctx.fillStyle = "#6a8f43";
+      ctx.fillRect(fl, top + 16, fr - fl, 6);
+      // Grass tufts along the edge
+      ctx.strokeStyle = "#3f5f22"; ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let x = fl + 6, i = 0; x < fr; x += 11, i++) {
+        const h = 4 + (i * 7) % 5;
+        ctx.moveTo(x, top + 2); ctx.lineTo(x - 2, top - h);
+        ctx.moveTo(x + 3, top + 2); ctx.lineTo(x + 4, top - h + 1);
+      }
+      ctx.stroke();
+      line(pen, fl, top, fr, top, 9860, { width: 2.4 });
+      line(pen, fl, top + 22, fr, top + 22, 9861, { width: 2 });
+      ctx.fillStyle = PAPER;
+      ctx.fillRect(345, 440, 270, 34);
+      rect(pen, 345, 440, 270, 34, 9862, { width: 2 });
+      text(pen, "KEYKO RANGE", 480, 458, { size: 21, color: "#14532d" });
+      return;
+    }
     if (this.sport === "kungfu") {
       ctx.fillStyle = "#a9794b";
       ctx.fillRect(FL, top, FR - FL, bot - top);
@@ -1358,6 +1503,56 @@ export class ArenaScene implements Scene {
           ctx.restore();
           break;
         }
+        case "arrow": {
+          // Position along a gentle parabola; heading follows the curve.
+          const x = f.x0 + (f.x1 - f.x0) * k;
+          const y = f.y0 + (f.y1 - f.y0) * k - f.arc * 4 * k * (1 - k);
+          let dx = f.x1 - f.x0, dy = f.y1 - f.y0 - f.arc * 4 * (1 - 2 * k);
+          const l = Math.hypot(dx, dy) || 1;
+          dx /= l; dy /= l;
+          const len = 58; // ≈ the nocked arrow at fighter scale
+          ctx.save();
+          ctx.lineCap = "round";
+          // Motion trail
+          ctx.strokeStyle = "rgba(27,27,31,0.28)";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          for (const off of [-3, 3]) {
+            ctx.moveTo(x - dx * (len + 4) - dy * off, y - dy * (len + 4) + dx * off);
+            ctx.lineTo(x - dx * (len + 26) - dy * off, y - dy * (len + 26) + dx * off);
+          }
+          ctx.stroke();
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(x - dx * len, y - dy * len); ctx.lineTo(x, y); ctx.stroke();
+          ctx.strokeStyle = "#c08a4a";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.moveTo(x - dx * (len - 3), y - dy * (len - 3)); ctx.lineTo(x - dx * 4, y - dy * 4); ctx.stroke();
+          arrowHead(ctx, x, y, dx, dy, 1.7);
+          fletching(ctx, x - dx * len, y - dy * len, dx, dy, f.color, 1.6);
+          ctx.restore();
+          break;
+        }
+        case "flop": {
+          // Slips forward off the bow, then drops and settles on the floor.
+          const tt = Math.min(age, 420);
+          const x = f.x + f.dir * 0.05 * tt;
+          const y = Math.min(GROUND - 4, f.y + 0.0012 * tt * tt);
+          // Nose tips down as it falls, then it lies flat-ish on the floor.
+          const tilt = y >= GROUND - 4 ? 0.25 : Math.min(1.2, tt / 300);
+          const dx = Math.cos(tilt) * f.dir, dy = Math.sin(tilt);
+          const half = 15;
+          ctx.save();
+          ctx.globalAlpha = k > 0.75 ? (1 - k) / 0.25 : 1;
+          ctx.lineCap = "round";
+          ctx.strokeStyle = INK;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath(); ctx.moveTo(x - dx * half, y - dy * half); ctx.lineTo(x + dx * half, y + dy * half); ctx.stroke();
+          arrowHead(ctx, x + dx * half, y + dy * half, dx, dy, 1);
+          fletching(ctx, x - dx * half, y - dy * half, dx, dy, f.color, 1);
+          ctx.restore();
+          break;
+        }
         case "confetti": {
           ctx.save();
           ctx.globalAlpha = k > 0.8 ? (1 - k) / 0.2 : 1;
@@ -1422,7 +1617,7 @@ export class ShowcaseScene implements Scene {
   /** Stand "behind" centre so lunges (and a blade) stay inside the frame. */
   private place(s: Sport) {
     const f = this.fighter;
-    f.homeX = this.width / 2 - f.facing * this.width * (s === "fencing" ? 0.24 : 0.1);
+    f.homeX = this.width / 2 - f.facing * this.width * (s === "fencing" ? 0.24 : s === "archery" ? 0.13 : 0.1);
   }
 
   update(dtMs: number) {

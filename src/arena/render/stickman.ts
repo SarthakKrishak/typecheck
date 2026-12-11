@@ -55,7 +55,12 @@ export const POSES = {
 
 type Ease = "out" | "in" | "inout" | "lin";
 type Frame = { pose: Pose; dur: number; ease?: Ease };
-export type Clip = { frames: Frame[]; impactAt?: number; hold?: boolean };
+/**
+ * `impactAt`: ms into the clip when the blow lands.
+ * `releaseAt`: ranged moves only (archery): ms when the arrow leaves the bow,
+ * so the scene can fly it across the lane and land it at `impactAt`.
+ */
+export type Clip = { frames: Frame[]; impactAt?: number; releaseAt?: number; hold?: boolean };
 
 const ease = (e: Ease | undefined, k: number) => {
   switch (e) {
@@ -116,6 +121,43 @@ const FN = {
   flecheHit: P({ x: 80, air: 4, lean: 0.4, fa: 1.57, fe: -0.02, ra: -1.2, re: 0.3, fl: -0.3, fk: -0.9, rl: 0.6, rk: -0.3 }),
 };
 
+/* ── Archery: side-on stance, bow arm straight, string drawn to the chin ──
+   Rear arm "draw": upper arm back (ra ≈ −1.5), forearm forward (ra + re ≈ the
+   bow arm's angle) so the string hand anchors under the chin. "Loose" flicks
+   the drawing hand back past the ear, as a real release does. */
+const AR = {
+  guard: P({ lean: 0.02, head: 0.04, fa: 1.38, fe: 0.08, ra: -0.95, re: 2.55, fl: 0.36, fk: -0.14, rl: -0.36, rk: -0.1 }),
+  guardLow: P({ lean: 0.04, head: 0.06, fa: 1.32, fe: 0.1, ra: -0.9, re: 2.5, fl: 0.42, fk: -0.3, rl: -0.42, rk: -0.24 }),
+  draw: P({ lean: -0.02, head: 0.06, fa: 1.57, fe: 0, ra: -1.5, re: 3.05, fl: 0.4, fk: -0.12, rl: -0.4, rk: -0.08 }),
+  loose: P({ lean: 0.02, head: 0.04, fa: 1.57, fe: 0, ra: -1.9, re: 2.3, fl: 0.4, fk: -0.12, rl: -0.4, rk: -0.08 }),
+  powerDraw: P({ x: -5, lean: -0.16, head: 0.12, fa: 1.62, fe: 0, ra: -1.62, re: 3.12, fl: 0.48, fk: -0.2, rl: -0.42, rk: -0.1 }),
+  powerLoose: P({ x: 3, lean: 0.08, head: 0.04, fa: 1.57, fe: 0, ra: -2.0, re: 2.2, fl: 0.48, fk: -0.25, rl: -0.48, rk: -0.1 }),
+  // Lob: bow arm raised for a high, dropping shot.
+  lob: P({ lean: -0.2, head: -0.25, fa: 2.25, fe: 0, ra: -0.85, re: 3.05, fl: 0.4, fk: -0.1, rl: -0.42, rk: -0.1 }),
+  lobLoose: P({ lean: -0.16, head: -0.2, fa: 2.2, fe: 0, ra: -1.25, re: 2.35, fl: 0.4, fk: -0.1, rl: -0.42, rk: -0.1 }),
+  // Kneeling brace: front knee up, rear knee on the ground.
+  kneel: P({ lean: 0.04, head: 0.05, fa: 1.57, fe: 0, ra: -1.5, re: 3.05, fl: 1.5, fk: -1.55, rl: 0, rk: -1.55 }),
+  kneelLoose: P({ lean: 0.06, head: 0.05, fa: 1.57, fe: 0, ra: -1.9, re: 2.3, fl: 1.5, fk: -1.55, rl: 0, rk: -1.55 }),
+  crouch: P({ lean: 0.12, head: 0.08, fa: 1.3, fe: 0.1, ra: -0.9, re: 2.5, fl: 0.75, fk: -1.1, rl: -0.3, rk: -1.0 }),
+  // Jump shot: tucked in the air, aiming slightly down.
+  jump: P({ air: 30, lean: -0.05, head: 0.15, fa: 1.3, fe: 0, ra: -1.8, re: 3.1, fl: 0.95, fk: -1.5, rl: 0.2, rk: -1.4 }),
+  jumpLoose: P({ air: 26, lean: 0, head: 0.12, fa: 1.3, fe: 0, ra: -2.1, re: 2.4, fl: 0.9, fk: -1.4, rl: 0.15, rk: -1.3 }),
+  // Volley: deep lean back, everything into the draw.
+  volleyDraw: P({ x: -8, lean: -0.24, head: 0.14, fa: 1.75, fe: 0, ra: -1.4, re: 3.12, fl: 0.6, fk: -0.5, rl: -0.4, rk: -0.3 }),
+};
+
+/**
+ * Archers stand far apart, so the usual K.O. slide would carry them into the
+ * tag partner waiting at ringside: they drop (almost) where they stand.
+ */
+const KO_SHORT: Clip = {
+  frames: [
+    f(POSES.hitHeavy, 110), f({ ...POSES.fall, x: -18 }, 240, "lin"), f({ ...POSES.lying, x: -22 }, 260, "in"),
+    f({ ...POSES.lyingBounce, x: -20 }, 110), f({ ...POSES.lying, x: -22 }, 150, "in"),
+  ],
+  hold: true,
+};
+
 /** Moves that look different per sport (anything missing falls back to boxing). */
 const SPORT_CLIPS: Record<Sport, Partial<Record<AttackKind, Clip>>> = {
   boxing: {},
@@ -135,6 +177,22 @@ const SPORT_CLIPS: Record<Sport, Partial<Record<AttackKind, Clip>>> = {
       impactAt: 330,
     },
   },
+  // Same damage and roughly the same hit timing as the other sports: a short
+  // draw + release, then 75–140 ms of arrow flight to `impactAt`.
+  archery: {
+    jab: { frames: [f(AR.draw, 75), f(AR.loose, 60), f(AR.loose, 90)], releaseAt: 75, impactAt: 150 },
+    cross: { frames: [f(AR.powerDraw, 120, "inout"), f(AR.powerLoose, 60), f(AR.powerLoose, 110)], releaseAt: 120, impactAt: 195 },
+    hook: { frames: [f(AR.lob, 110), f(AR.lobLoose, 60), f(AR.lobLoose, 120)], releaseAt: 110, impactAt: 250 },
+    kick: { frames: [f(AR.kneel, 120), f(AR.kneelLoose, 60), f(AR.kneelLoose, 100), f(AR.guardLow, 120)], releaseAt: 120, impactAt: 200 },
+    uppercut: {
+      frames: [f(AR.crouch, 90), f(AR.jump, 110), f(AR.jumpLoose, 60), f(AR.jumpLoose, 60), f(AR.guardLow, 120, "in")],
+      releaseAt: 200, impactAt: 270,
+    },
+    special: {
+      frames: [f(AR.crouch, 150, "inout"), f(AR.volleyDraw, 170), f(AR.powerLoose, 70), f(AR.powerLoose, 140), f(AR.guard, 180, "inout")],
+      releaseAt: 320, impactAt: 410,
+    },
+  },
 };
 
 export function attackClip(kind: AttackKind, sport: Sport = "boxing"): Clip {
@@ -145,11 +203,14 @@ const GUARDS: Record<Sport, { guard: Pose; guardLow: Pose }> = {
   boxing: { guard: POSES.guard, guardLow: POSES.guardLow },
   kungfu: { guard: KF.guard, guardLow: KF.guardLow },
   fencing: { guard: FN.guard, guardLow: FN.guardLow },
+  archery: { guard: AR.guard, guardLow: AR.guardLow },
 };
 
 /* ── Skeleton solve ─────────────────────────────────────────────── */
 
 const T = 36, U = 21, F = 20, TH = 27, SH = 27, N = 4, HR = 11;
+/** The archer's headband feather (a warm marker yellow). */
+const HIGHLIGHT_FEATHER = "#ffd166";
 type Pt = { x: number; y: number };
 export type Skeleton = {
   hip: Pt; neck: Pt; sh: Pt; head: Pt;
@@ -217,7 +278,11 @@ export class Fighter {
   private blendT = 1;
   private exprTimer = 0;
   private phase: number;
+  /** ms into the current clip (for its `releaseAt`). */
+  private clipT = 0;
   victoryMode = false;
+  /** Archery: no arrow on the string for this long (just loosed, or dropped). */
+  arrowOff = 0;
 
   constructor(opts: { facing: 1 | -1; homeX: number; scale: number; color: string; seed: number }) {
     this.facing = opts.facing;
@@ -237,6 +302,7 @@ export class Fighter {
     this.from = { ...this.pose };
     this.seg = 0;
     this.segT = 0;
+    this.clipT = 0;
   }
 
   setExpression(e: Expression, ms = 500) {
@@ -247,7 +313,7 @@ export class Fighter {
   knockOut() {
     this.held = false;
     this.victoryMode = false;
-    this.play(CLIPS.ko!);
+    this.play(this.sport === "archery" ? KO_SHORT : CLIPS.ko!);
     this.expression = "ko";
     this.exprTimer = Infinity;
   }
@@ -283,6 +349,13 @@ export class Fighter {
     if (this.exprTimer !== Infinity) {
       this.exprTimer -= dtMs;
       if (this.exprTimer <= 0 && this.expression !== "normal") this.expression = "normal";
+    }
+    if (this.arrowOff > 0) this.arrowOff -= dtMs;
+    if (this.clip?.releaseAt != null) {
+      const before = this.clipT;
+      this.clipT += dtMs;
+      // The arrow leaves the string: nock the next one shortly after.
+      if (before < this.clip.releaseAt && this.clipT >= this.clip.releaseAt) this.arrowOff = 380;
     }
     if (this.held) {
       if (this.victoryMode) {
@@ -365,6 +438,7 @@ export class Fighter {
     line(local, s.sh.x, s.sh.y, s.re.x, s.re.y, sd + 4, { width: 3 * w, color: back });
     line(local, s.re.x, s.re.y, s.rh.x, s.rh.y, sd + 5, { width: 3 * w, color: back });
     this.hand(local, s.re, s.rh, shade(this.color, -0.28), back, sd + 6, false);
+    if (this.sport === "archery") this.quiver(local, s, sd + 40);
     // Torso
     line(local, s.hip.x, s.hip.y, s.neck.x, s.neck.y, sd + 7, { width: 3.6 * w });
     // Front leg
@@ -381,7 +455,96 @@ export class Fighter {
     line(local, s.sh.x, s.sh.y, s.fe.x, s.fe.y, sd + 14, { width: 3.4 * w });
     line(local, s.fe.x, s.fe.y, s.fh.x, s.fh.y, sd + 15, { width: 3.4 * w });
     this.hand(local, s.fe, s.fh, this.color, INK, sd + 16, true);
+    if (this.sport === "archery") this.bow(local, s, sd + 50);
     ctx.restore();
+  }
+
+  /** World position of the bow grip (where an arrow leaves), archery only. */
+  bowGrip(groundY: number): Pt {
+    const s = solve(this.pose);
+    return this.world(groundY, s.fh);
+  }
+
+  /**
+   * Recurve bow in the lead hand, across the bow arm. The string runs from
+   * the limb tips to the drawing hand; while drawn (and not just loosed) an
+   * arrow sits on the string with its fletching at the hand.
+   */
+  private bow(p: Pen, s: Skeleton, seed: number) {
+    const { ctx } = p;
+    const g = s.fh;
+    let dx = g.x - s.sh.x, dy = g.y - s.sh.y;
+    const l = Math.hypot(dx, dy) || 1;
+    dx /= l; dy /= l; // aim, along the bow arm
+    const nx = -dy, ny = dx; // along the bow
+    // How far the drawing hand sits behind the grip, along the aim.
+    const pull = (s.rh.x - g.x) * dx + (s.rh.y - g.y) * dy;
+    const drawn = pull < -10;
+    const L = 30;
+    const bend = 8 + (drawn ? Math.min(9, -pull * 0.18) : 0); // limbs flex as the string comes back
+    const tipA = { x: g.x + nx * L - dx * bend, y: g.y + ny * L - dy * bend };
+    const tipB = { x: g.x - nx * L - dx * bend, y: g.y - ny * L - dy * bend };
+    const ctlA = { x: g.x + nx * L * 0.6 + dx * 5, y: g.y + ny * L * 0.6 + dy * 5 };
+    const ctlB = { x: g.x - nx * L * 0.6 + dx * 5, y: g.y - ny * L * 0.6 + dy * 5 };
+    // String first (behind the riser)
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgba(27,27,31,0.85)";
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(tipA.x, tipA.y);
+    if (drawn) ctx.lineTo(s.rh.x, s.rh.y);
+    ctx.lineTo(tipB.x, tipB.y);
+    ctx.stroke();
+    // Limbs: inked wood with a lighter core
+    const limbs = () => {
+      ctx.beginPath();
+      ctx.moveTo(tipA.x, tipA.y);
+      ctx.quadraticCurveTo(ctlA.x, ctlA.y, g.x, g.y);
+      ctx.quadraticCurveTo(ctlB.x, ctlB.y, tipB.x, tipB.y);
+    };
+    limbs(); ctx.strokeStyle = INK; ctx.lineWidth = 4.4; ctx.stroke();
+    limbs(); ctx.strokeStyle = "#a0672f"; ctx.lineWidth = 2.4; ctx.stroke();
+    // Recurve flicks at the tips
+    for (const [t, sgn] of [[tipA, 1], [tipB, -1]] as const) {
+      line(p, t.x, t.y, t.x + nx * sgn * 3 + dx * 3, t.y + ny * sgn * 3 + dy * 3, seed + (sgn > 0 ? 1 : 2), { width: 2.4, passes: 1, rough: 0.2 });
+    }
+    // Grip wrap in the fighter's colour, over the fist
+    line(p, g.x + nx * 4, g.y + ny * 4, g.x - nx * 4, g.y - ny * 4, seed + 3, { width: 4.2, color: this.color, passes: 1, rough: 0.2 });
+    // Arm guard on the bow forearm
+    const ag = (k: number) => ({ x: s.fe.x + (g.x - s.fe.x) * k, y: s.fe.y + (g.y - s.fe.y) * k });
+    const a0 = ag(0.45), a1 = ag(0.8);
+    line(p, a0.x, a0.y, a1.x, a1.y, seed + 4, { width: 5.2, color: INK, passes: 1, rough: 0.2 });
+    line(p, a0.x, a0.y, a1.x, a1.y, seed + 5, { width: 3, color: "#c2a27a", passes: 1, rough: 0.2 });
+    // Nocked arrow: from the string hand to just past the bow
+    if (drawn && this.arrowOff <= 0) {
+      const head = { x: g.x + dx * 9, y: g.y + dy * 9 };
+      line(p, s.rh.x, s.rh.y, head.x, head.y, seed + 6, { width: 1.8, passes: 1, rough: 0.2 });
+      arrowHead(ctx, head.x, head.y, dx, dy, 1);
+      fletching(ctx, s.rh.x, s.rh.y, dx, dy, this.color, 1);
+    }
+  }
+
+  /** A quiver slung across the back with fletched arrows peeking out. */
+  private quiver(p: Pen, s: Skeleton, seed: number) {
+    const ux0 = s.neck.x - s.hip.x, uy0 = s.neck.y - s.hip.y;
+    const l = Math.hypot(ux0, uy0) || 1;
+    const ux = ux0 / l, uy = uy0 / l; // up the torso
+    const bx = uy, by = -ux; // toward the back
+    const bot = { x: s.hip.x + ux * 8 + bx * 6, y: s.hip.y + uy * 8 + by * 6 };
+    const top = { x: s.hip.x + ux * 35 + bx * 13, y: s.hip.y + uy * 35 + by * 13 };
+    const ax = top.x - bot.x, ay = top.y - bot.y;
+    const al = Math.hypot(ax, ay) || 1;
+    for (let i = 0; i < 3; i++) {
+      const off = (i - 1) * 2.2;
+      const sx = top.x + by * off, sy = top.y - bx * off;
+      const ex = sx + (ax / al) * (7 + i * 2), ey = sy + (ay / al) * (7 + i * 2);
+      line(p, sx, sy, ex, ey, seed + 10 + i, { width: 1.4, passes: 1, rough: 0.2 });
+      fletching(p.ctx, ex, ey, -ax / al, -ay / al, this.color, 0.8);
+    }
+    line(p, bot.x, bot.y, top.x, top.y, seed, { width: 8.5, color: INK, passes: 1, rough: 0.2 });
+    line(p, bot.x, bot.y, top.x, top.y, seed + 1, { width: 6, color: "#8a5a2b", passes: 1, rough: 0.2 });
+    // Strap across the chest
+    line(p, top.x, top.y, s.hip.x + ux * 12 - bx * 5, s.hip.y + uy * 12 - by * 5, seed + 2, { width: 1.6, color: "#5c3a1e", passes: 1, rough: 0.3 });
   }
 
   /** Gear in each hand: boxing gloves, bare fists, or an épée in the lead hand. */
@@ -584,6 +747,20 @@ export class Fighter {
       line(p, -10.5, -4, 10.5, -5, sd + 20, { width: 4, color: this.color, passes: 1, rough: 0.5 });
       line(p, -10, -4, -10 - 14 * tail, -1 + wave * tail, sd + 21, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
       line(p, -10, -3, -10 - 11 * tail, 6 - wave * tail, sd + 22, { width: 2.6, color: this.color, passes: 1, rough: 0.6 });
+      if (this.sport === "archery") {
+        // A feather tucked into the headband, nodding as they move.
+        const nod = wave * 0.25;
+        line(p, -7, -6, -13 + nod, -21, sd + 28, { width: 1.3, passes: 1, rough: 0.3 });
+        ctx.fillStyle = HIGHLIGHT_FEATHER;
+        ctx.strokeStyle = INK;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(-7.5, -8);
+        ctx.quadraticCurveTo(-15 + nod, -12, -13 + nod, -21);
+        ctx.quadraticCurveTo(-8 + nod, -15, -7.5, -8);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     if (this.sport === "fencing") {
       // Fencing mask: dark mesh over the face, white bib under the chin.
@@ -642,6 +819,39 @@ export class Fighter {
     const s = solve(this.pose);
     const q = high ? s.head : { x: (s.neck.x + s.hip.x) / 2, y: (s.neck.y + s.hip.y) / 2 };
     return this.world(groundY, q);
+  }
+}
+
+/** Arrow point at (x, y) facing (dx, dy) (unit vector). `k` scales it. */
+export function arrowHead(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number, k = 1) {
+  const nx = -dy, ny = dx;
+  ctx.fillStyle = "#6b7280";
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.1 * k;
+  ctx.beginPath();
+  ctx.moveTo(x + dx * 5 * k, y + dy * 5 * k);
+  ctx.lineTo(x - dx * 1.5 * k + nx * 2.6 * k, y - dy * 1.5 * k + ny * 2.6 * k);
+  ctx.lineTo(x - dx * 1.5 * k - nx * 2.6 * k, y - dy * 1.5 * k - ny * 2.6 * k);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+/** Two feather vanes at an arrow's nock (x, y); the shaft runs along (dx, dy). */
+export function fletching(ctx: CanvasRenderingContext2D, x: number, y: number, dx: number, dy: number, color: string, k = 1) {
+  const nx = -dy, ny = dx;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 0.9 * k;
+  for (const sgn of [1, -1]) {
+    ctx.beginPath();
+    ctx.moveTo(x + dx * 1 * k, y + dy * 1 * k);
+    ctx.lineTo(x + dx * 7 * k, y + dy * 7 * k);
+    ctx.lineTo(x + dx * 2.5 * k + nx * sgn * 3.6 * k, y + dy * 2.5 * k + ny * sgn * 3.6 * k);
+    ctx.lineTo(x - dx * 1.5 * k + nx * sgn * 3.2 * k, y - dy * 1.5 * k + ny * sgn * 3.2 * k);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
 }
 

@@ -1,12 +1,26 @@
 ﻿import { useEffect, useState, useRef, useCallback, useMemo, memo } from "react";
 import { generateWords } from "../data/words";
 import { calcWpm } from "../engine/stats";
-import { hostRoom, joinRoom, localSession, sanitizeMode, sanitizeName, type NetPlayer, type RaceMode, type RaceSession, type RoomInfo } from "../lib/raceNet";
+import { hostRoom, joinRoom, localSession, RACE_MAX_WORDS, sanitizeMode, sanitizeName, type NetPlayer, type RaceMode, type RaceSession, type RoomInfo } from "../lib/raceNet";
 import { getRaceWsUrl, hostRoomSocket, joinRoomSocket } from "../lib/raceSocket";
 import { useProfileStore } from "../store/useProfileStore";
+import { useBadgeStore } from "../store/useBadgeStore";
+import { useHistoryStore } from "../store/useHistoryStore";
+import { useDailyStore } from "../store/useDailyStore";
 import { Avatar } from "./ProfileModal";
 
-type Room = { id: string; words: string[]; createdAt: number; private: boolean; limit: number; passcode?: string; ownerId?: string };
+// Passcodes are never stored: a private room just remembers that it is private.
+type Room = { id: string; words: string[]; createdAt: number; private: boolean; limit: number; ownerId?: string };
+
+/** Words a time race needs so even a ~200 WPM typist doesn't run out before the bell. */
+function timeRaceWords(seconds: number): number {
+  return Math.min(RACE_MAX_WORDS, Math.max(50, Math.ceil((seconds * 200) / 60)));
+}
+
+/** Badges like "Racer" depend on saved rooms: re-check them right away. */
+function refreshBadges() {
+  try { useBadgeStore.getState().evaluate(useHistoryStore.getState().results, useDailyStore.getState().streak); } catch { /* non-critical */ }
+}
 
 const ROOM_KEY = "typecraft_race_rooms_v1";
 
@@ -28,28 +42,32 @@ function getRooms(): Room[] {
       .map((r) => {
         const room = r as unknown as Room;
         const id = String(room.id).toUpperCase().slice(0, 12);
-        const words = room.words.filter((w) => typeof w === "string").map((w) => w.slice(0, 40)).slice(0, 120);
+        const words = room.words.filter((w) => typeof w === "string").map((w) => w.slice(0, 40)).slice(0, RACE_MAX_WORDS);
         const limit = [2, 4, 8, 16, 32].includes(room.limit) ? room.limit : 8;
-        const passcode = typeof room.passcode === "string" && room.passcode.length >= 3 ? room.passcode.slice(0, 64) : undefined;
         return {
           id,
           words: words.length >= 5 ? words : genRoomWords(id),
           createdAt: Number.isFinite(room.createdAt) ? room.createdAt : Date.now(),
           private: !!room.private,
           limit,
-          passcode,
           ownerId: typeof room.ownerId === "string" ? room.ownerId.slice(0, 16) : undefined,
         };
       })
       .slice(0, 24);
   } catch { return []; }
 }
+function writeRooms(rooms: Room[]) {
+  // Re-serialising also scrubs plaintext passcodes saved by older versions.
+  try { localStorage.setItem(ROOM_KEY, JSON.stringify(rooms.slice(0, 24))); } catch {}
+}
 function saveRoom(room: Room) {
   const rooms = getRooms();
   if (rooms.find((r) => r.id === room.id)) return;
   rooms.unshift(room);
-  try { localStorage.setItem(ROOM_KEY, JSON.stringify(rooms.slice(0, 24))); } catch {}
+  writeRooms(rooms);
 }
+// One-time scrub of passcodes that older versions kept in localStorage.
+try { if (/"passcode"/.test(localStorage.getItem(ROOM_KEY) || "")) writeRooms(getRooms()); } catch { /* storage blocked */ }
 
 function genRoomWords(seed: string, count = 50) {
   let h = 0; for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
@@ -217,12 +235,16 @@ export function RaceSection() {
   const [startTime, setStartTime] = useState<number | null>(null);
   const [liveWpm, setLiveWpm] = useState(0);
   const [correctChars, setCorrectChars] = useState(0);
-  const [wordStats, setWordStats] = useState<Array<{ c: number; ic: number }>>([]);
+  const [wordStats, setWordStats] = useState<Array<{ c: number; ic: number; sp: number }>>([]);
   const [copied, setCopied] = useState(false);
   const [bots, setBots] = useState<NetPlayer[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const timeUpRef = useRef(false); // time-mode auto-finish guard
-  const [nowTick, setNowTick] = useState(0); // 500ms ticker for the time-mode clock
+  const [nowTick, setNowTick] = useState(0); // 250ms ticker for the time-mode clock
+  // Latest typing values for the time-mode clock. As refs, the clock's
+  // interval isn't torn down (and its tick lost) on every keystroke.
+  const typingRef = useRef({ input: "", wordIdx: 0, correctChars: 0, words: [] as string[] });
+  typingRef.current = { input, wordIdx, correctChars, words };
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => { if (e.key === ROOM_KEY) setRooms(getRooms()); };
@@ -275,7 +297,7 @@ export function RaceSection() {
     // unique code (retry once on collision)
     let code = Math.random().toString(36).slice(2, 8).toUpperCase();
     const mode = sanitizeMode(isPrivate ? privateMode : freeMode);
-    const need = mode.kind === "words" ? mode.count : 150; // time races need a long runway
+    const need = mode.kind === "words" ? mode.count : timeRaceWords(mode.seconds); // time races need a long runway
     const custom = assignmentText.trim() && assignmentText.trim().split(/\s+/).filter(Boolean).length >= 5
       ? assignmentText.trim().split(/\s+/).slice(0, need)
       : null;
@@ -286,7 +308,7 @@ export function RaceSection() {
     if (wsUrl) {
       try {
         const s = await hostRoomSocket({ url: wsUrl, code, words: w, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
-        finishCreate(s, code, isPrivate, limit, passcode || undefined, w, mode);
+        finishCreate(s, code, isPrivate, limit, w, mode);
         setBusy(false);
         return;
       } catch (e) {
@@ -297,7 +319,7 @@ export function RaceSection() {
           const words2 = custom ?? genRoomWords(code, need);
           try {
             const s = await hostRoomSocket({ url: wsUrl, code, words: words2, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
-            finishCreate(s, code, isPrivate, limit, passcode || undefined, words2, mode);
+            finishCreate(s, code, isPrivate, limit, words2, mode);
             setBusy(false);
             return;
           } catch (retryError) {
@@ -314,13 +336,13 @@ export function RaceSection() {
     try {
       try {
         const s = await hostRoom({ code, words: w, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
-        finishCreate(s, code, isPrivate, limit, passcode || undefined, w, mode);
+        finishCreate(s, code, isPrivate, limit, w, mode);
       } catch (e) {
         if ((e as Error)?.message?.includes("unavailable-id") || String(e).includes("taken")) {
           code = Math.random().toString(36).slice(2, 8).toUpperCase();
           const words2 = custom ?? genRoomWords(code, need);
           const s = await hostRoom({ code, words: words2, limit, passcode: passcode || undefined, mode, name, youId: myIdRef.current, events });
-          finishCreate(s, code, isPrivate, limit, passcode || undefined, words2, mode);
+          finishCreate(s, code, isPrivate, limit, words2, mode);
         } else throw e;
       }
     } catch (e) {
@@ -328,14 +350,15 @@ export function RaceSection() {
       const msg = (e as Error)?.message ?? "";
       if (/signal-timeout|network|server|socket|failed|unavailable/i.test(msg)) {
         const s = localSession({ roomId: code, name, youId: myIdRef.current, events, words: w, limit, isPrivate, mode });
-        finishCreate(s, code, isPrivate, limit, passcode || undefined, w, mode);
+        finishCreate(s, code, isPrivate, limit, w, mode);
       } else fail(`Couldn't create room (${msg || "unknown error"})`);
     } finally { setBusy(false); }
   };
 
-  const finishCreate = (s: RaceSession, code: string, isPrivate: boolean, limit: number, passcode: string | undefined, finalWords: string[], mode: RaceMode) => {
-    saveRoom({ id: code, words: finalWords, createdAt: Date.now(), private: isPrivate, limit, passcode, ownerId: myIdRef.current });
+  const finishCreate = (s: RaceSession, code: string, isPrivate: boolean, limit: number, finalWords: string[], mode: RaceMode) => {
+    saveRoom({ id: code, words: finalWords, createdAt: Date.now(), private: isPrivate, limit, ownerId: myIdRef.current });
     setRooms(getRooms());
+    refreshBadges();
     attachSession(s, code, { limit, isPrivate, mode }, true);
     setPrivatePasscode("");
     const url = new URL(window.location.href);
@@ -356,6 +379,7 @@ export function RaceSection() {
         const s = await joinRoomSocket({ url: wsUrl, code, name, passcode: pass, youId: myIdRef.current, events });
         saveRoom({ id: code, words: genRoomWords(code), createdAt: Date.now(), private: !!(pass ?? joinPass), limit: 8 });
         setRooms(getRooms());
+        refreshBadges();
         // real limit/mode arrive via onRoomInfo from the welcome (see makeEvents)
         attachSession(s, code, { limit: 8, isPrivate: !!(pass ?? joinPass), mode: { kind: "words", count: 50 } }, false);
         setPromptId(null); setPromptPass("");
@@ -373,6 +397,7 @@ export function RaceSection() {
       const s = await joinRoom({ code, name, passcode: pass, youId: myIdRef.current, events });
       saveRoom({ id: code, words: genRoomWords(code), createdAt: Date.now(), private: !!(pass ?? joinPass), limit: 8 });
       setRooms(getRooms());
+      refreshBadges();
       // real limit/mode arrive via onRoomInfo from the host's welcome (see makeEvents)
       attachSession(s, code, { limit: 8, isPrivate: !!(pass ?? joinPass), mode: { kind: "words", count: 50 } }, false);
       setPromptId(null); setPromptPass("");
@@ -380,15 +405,12 @@ export function RaceSection() {
       const msg = (e as Error)?.message ?? "join failed";
       if (/Room not found|host may be offline|join-timeout|peer-unavailable/i.test(msg)) {
         // maybe a same-device room? fall back to local lobby
+        // (Same device only: it can't reach anyone else, so there's no passcode to check.)
         const known = getRooms().find((r) => r.id === code);
         if (known) {
-          if (known.private && known.passcode && (pass ?? joinPass ?? promptPass).trim() !== known.passcode) {
-            fail(`Wrong passcode for ${code}`);
-          } else {
-            const s = localSession({ roomId: code, name, youId: myIdRef.current, events, words: known.words, limit: known.limit, isPrivate: known.private, mode: { kind: "words", count: Math.min(100, known.words.length) } });
-            attachSession(s, code, { limit: known.limit, isPrivate: known.private, mode: { kind: "words", count: Math.min(100, known.words.length) } }, false);
-            setPromptId(null); setPromptPass("");
-          }
+          const s = localSession({ roomId: code, name, youId: myIdRef.current, events, words: known.words, limit: known.limit, isPrivate: known.private, mode: { kind: "words", count: Math.min(100, known.words.length) } });
+          attachSession(s, code, { limit: known.limit, isPrivate: known.private, mode: { kind: "words", count: Math.min(100, known.words.length) } }, false);
+          setPromptId(null); setPromptPass("");
         } else fail("Room not found — check the code or ask the host for a fresh link");
       } else fail(msg);
     } finally { setBusy(false); }
@@ -401,11 +423,11 @@ export function RaceSection() {
     if (autoJoinRef.current) return;
     let code = "";
     try { code = new URLSearchParams(window.location.search).get("race")?.trim().toUpperCase() ?? ""; } catch { code = ""; }
-    if (code && code.length >= 3) {
-      autoJoinRef.current = true;
-      setJoinCode(code);
-      window.setTimeout(() => { void joinByCode(code); }, 400);
-    }
+    if (!code || code.length < 3) return;
+    autoJoinRef.current = true;
+    setJoinCode(code);
+    const t = window.setTimeout(() => { void joinByCode(code); }, 400);
+    return () => { window.clearTimeout(t); autoJoinRef.current = false; };
     // joinByCode is a fresh closure each render; the mount instance is enough.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -447,18 +469,24 @@ export function RaceSection() {
   });
 
   const tryJoinFromList = (room: Room) => {
-    if (room.private && room.passcode) {
+    // Private rooms always ask: the passcode is never saved on this device.
+    if (room.private) {
       if (promptId === room.id) joinByCode(room.id, promptPass);
       else { setPromptId(room.id); setPromptPass(""); setJoinError(null); }
-    } else joinByCode(room.id, room.passcode);
+    } else joinByCode(room.id);
   };
 
   /* ── countdown sync ── */
+  // (startsAt is already on this device's clock: the transports convert the
+  // sender's relative startsIn, so skewed wall clocks don't matter.)
+  const isTimeRoom = roomMeta?.mode.kind === "time";
   useEffect(() => {
     if (startsAt === null) return;
     if (startsAt <= Date.now()) { // late join — go immediately
       setStartsAt(null); setCountdownN(null); setInRace(true);
-      const now = Date.now(); setStartTime(now); setNowTick(now);
+      // A time race ends for everyone at the same moment, so a late joiner's
+      // clock starts at the shared start; a words race times you from now.
+      const now = Date.now(); setStartTime(isTimeRoom ? startsAt : now); setNowTick(now);
       setTimeout(() => inputRef.current?.focus(), 30);
       return;
     }
@@ -473,7 +501,7 @@ export function RaceSection() {
       } else setCountdownN(Math.ceil(remain / 1000));
     }, 100);
     return () => window.clearInterval(iv);
-  }, [startsAt]);
+  }, [startsAt, isTimeRoom]);
 
   const leave = () => {
     activeCodeRef.current = null;
@@ -493,7 +521,12 @@ export function RaceSection() {
   useEffect(() => {
     if (!inRace || bots.length === 0) return;
     const iv = window.setInterval(() => {
-      setBots((prev) => prev.map((p) => ({ ...p, progress: Math.min(100, p.progress + Math.random() * 5 + 1.2), wpm: Math.max(0, p.wpm + (Math.random() - 0.5) * 1.5) })));
+      setBots((prev) => prev.map((p) => {
+        if (p.finished) return p;
+        const progress = Math.min(100, p.progress + Math.random() * 5 + 1.2);
+        const done = progress >= 100;
+        return { ...p, progress, wpm: Math.max(0, p.wpm + (Math.random() - 0.5) * 1.5), finished: done, finishedAt: done ? Date.now() : undefined };
+      }));
     }, 750);
     return () => window.clearInterval(iv);
   }, [inRace, bots.length]);
@@ -502,7 +535,7 @@ export function RaceSection() {
   /* ── typing ── */
   const pushSelf = useCallback((next: NetPlayer) => {
     setRoster((prev) => prev.map((p) => (p.id === next.id ? next : p)));
-    sessionRef.current?.sendProgress(next.progress, next.wpm, next.finished, next.finishedAt);
+    sessionRef.current?.sendProgress(next.progress, next.wpm, next.finished);
   }, []);
 
   // keep session roster fresh even between keystrokes (name edits handled by re-create)
@@ -515,13 +548,18 @@ export function RaceSection() {
     if (!startTime) setStartTime(now);
     if (val.endsWith(" ")) {
       const target = words[wordIdx] ?? "";
-      const typed = input;
+      // The word comes from THIS event's value, not the previous render's
+      // state: fast typing, swipe keyboards and IME commits deliver "word "
+      // in a single event.
+      const typed = val.slice(0, -1).trim().split(/\s+/)[0] ?? "";
       if (typed.length === 0) { setInput(""); return; }
       let c = 0, ic = 0;
       for (let i = 0; i < Math.min(typed.length, target.length); i++) { if (typed[i] === target[i]) c++; else ic++; }
-      const newCorrect = correctChars + c + 1;
+      // The space only counts as a correct character after a correct word.
+      const sp = typed === target ? 1 : 0;
+      const newCorrect = correctChars + c + sp;
       setCorrectChars(newCorrect);
-      setWordStats((ws) => [...ws, { c, ic }]);
+      setWordStats((ws) => [...ws, { c, ic, sp }]);
       setHistory((h) => [...h, typed]);
       setExtra((e) => { const copy = [...e]; copy[wordIdx] = typed.slice(target.length); return copy; });
       const nextIdx = wordIdx + 1;
@@ -532,7 +570,8 @@ export function RaceSection() {
       setLiveWpm(wpm);
       const prog = Math.min(100, (nextIdx / Math.max(1, words.length)) * 100);
       const fin = nextIdx >= words.length;
-      const me: NetPlayer = { id: youId, name: sanitizeName(name), progress: fin ? 100 : prog, wpm, finished: fin, finishedAt: fin ? now : undefined };
+      // A time race that runs out of words ends early but keeps its real progress.
+      const me: NetPlayer = { id: youId, name: sanitizeName(name), progress: fin && raceMode.kind === "words" ? 100 : prog, wpm, finished: fin, finishedAt: fin ? now : undefined };
       pushSelf(me);
       return;
     }
@@ -543,7 +582,7 @@ export function RaceSection() {
     if (raceMode.kind === "words" && cur.length > 0 && wordIdx === words.length - 1 && next === cur) {
       const newCorrect = correctChars + cur.length;
       setCorrectChars(newCorrect);
-      setWordStats((ws) => [...ws, { c: cur.length, ic: 0 }]);
+      setWordStats((ws) => [...ws, { c: cur.length, ic: 0, sp: 0 }]);
       setHistory((h) => [...h, next]);
       setExtra((e) => { const copy = [...e]; copy[wordIdx] = ""; return copy; });
       setWordIdx(wordIdx + 1);
@@ -575,7 +614,7 @@ export function RaceSection() {
       const prevIdx = wordIdx - 1;
       const prevTyped = history[prevIdx] ?? "";
       const st = wordStats[prevIdx];
-      if (st) setCorrectChars((x) => x - st.c - 1);
+      if (st) setCorrectChars((x) => x - st.c - st.sp);
       setHistory((h) => h.slice(0, -1));
       setExtra((ex) => ex.slice(0, prevIdx));
       setWordStats((ws) => ws.slice(0, -1));
@@ -585,11 +624,6 @@ export function RaceSection() {
   };
 
   const shareLink = activeCode ? `${window.location.origin}${window.location.pathname}?race=${activeCode}` : "";
-  const allPlayers = [...roster.map((p) => ({ ...p, isYou: p.id === youId })), ...bots.map((b) => ({ ...b, isYou: false }))];
-  const sorted = [...allPlayers].sort((a, b) => b.progress - a.progress || (a.finishedAt ?? 9e15) - (b.finishedAt ?? 9e15));
-  const you = roster.find((p) => p.id === youId);
-  const finished = you?.finished;
-  const allDone = roster.length > 0 && roster.every((p) => p.finished);
   const raceMode: RaceMode = useMemo(
     () => roomMeta?.mode ?? { kind: "words", count: words.length },
     // words.length only: the array identity churns on extension, mode must stay stable
@@ -597,30 +631,41 @@ export function RaceSection() {
     [roomMeta],
   );
   const isTimeMode = raceMode.kind === "time";
+  const allPlayers = [...roster.map((p) => ({ ...p, isYou: p.id === youId })), ...bots.map((b) => ({ ...b, isYou: false }))];
+  // Words races: furthest along, then first across the line (referee clock).
+  // Time races: everyone stops at the same bell, so speed decides.
+  const sorted = [...allPlayers].sort((a, b) => isTimeMode
+    ? b.wpm - a.wpm || b.progress - a.progress
+    : b.progress - a.progress || (a.finishedAt ?? 9e15) - (b.finishedAt ?? 9e15));
+  const you = roster.find((p) => p.id === youId);
+  const finished = you?.finished;
+  const allDone = roster.length > 0 && roster.every((p) => p.finished);
 
-  // Time mode: shared clock + auto-finish (same duration for everyone)
+  // Time mode: shared clock + auto-finish (same duration for everyone).
+  // Typing state is read from typingRef so keystrokes don't restart the clock.
+  const timeSeconds = raceMode.kind === "time" ? raceMode.seconds : 0;
   useEffect(() => {
-    if (!inRace || !isTimeMode || !startTime || raceMode.kind !== "time") return;
-    const durationMs = raceMode.seconds * 1000;
+    if (!inRace || !timeSeconds || !startTime) return;
+    const durationMs = timeSeconds * 1000;
     const iv = window.setInterval(() => {
       const now = Date.now();
       setNowTick(now);
       if (!timeUpRef.current && now - startTime >= durationMs) {
         timeUpRef.current = true;
+        const { input: typedNow, wordIdx: idxNow, correctChars: correctNow, words: list } = typingRef.current;
         // Score the uncommitted partial word — same rule as solo tests.
         let addC = 0;
-        const curW = words[wordIdx] ?? "";
-        for (let i = 0; i < input.length && i < curW.length; i++) if (input[i] === curW[i]) addC++;
-        const total = correctChars + addC;
-        const elapsed = Math.max(0.5, (now - startTime) / 1000);
-        const wpm = calcWpm(total, elapsed);
+        const curW = list[idxNow] ?? "";
+        for (let i = 0; i < typedNow.length && i < curW.length; i++) if (typedNow[i] === curW[i]) addC++;
+        const elapsed = Math.max(0.5, Math.min(durationMs, now - startTime) / 1000);
+        const wpm = calcWpm(correctNow + addC, elapsed);
         setLiveWpm(wpm);
-        const prog = Math.min(100, (wordIdx / Math.max(1, words.length)) * 100);
+        const prog = Math.min(100, (idxNow / Math.max(1, list.length)) * 100);
         pushSelf({ id: youId, name: sanitizeName(name), progress: prog, wpm, finished: true, finishedAt: now });
       }
     }, 250);
     return () => window.clearInterval(iv);
-  }, [inRace, isTimeMode, startTime, raceMode, correctChars, wordIdx, words, words.length, youId, name, pushSelf, input]);
+  }, [inRace, timeSeconds, startTime, youId, name, pushSelf]);
 
   const timeLeft = isTimeMode && startTime && raceMode.kind === "time"
     ? Math.max(0, Math.ceil((raceMode.seconds * 1000 - (nowTick - startTime)) / 1000))
@@ -716,6 +761,8 @@ export function RaceSection() {
             value={input}
             onChange={(e) => handleInput(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={(e) => e.preventDefault()}
+            onDrop={(e) => e.preventDefault()}
             disabled={!!finished || startsAt !== null}
             autoFocus
             autoCapitalize="off" autoComplete="off" autoCorrect="off" spellCheck={false}

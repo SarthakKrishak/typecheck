@@ -2,6 +2,7 @@ import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
+import { startAnalytics } from './lib/analytics.ts'
 // The arena is the home page: bundle it with the entry (no request waterfall).
 import ArenaApp from './arena/ArenaApp.tsx'
 
@@ -61,4 +62,6 @@ void arenaFontsReady().then(() => {
       </ErrorBoundary>
     </StrictMode>,
   )
+  // After first paint: analytics never delays the game.
+  window.setTimeout(startAnalytics, 0);
 });

@@ -68,7 +68,9 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
   // erased with backspace — this is what raw WPM is computed from, matching
   // Monkeytype / 10FastFingers gross-WPM convention.
   const [keystrokes, setKeystrokes] = useState(0);
-  const [wordStats, setWordStats] = useState<{ c: number; ic: number; ex: number; miss: number; sp: number }[]>([]);
+  // Per committed word: its counter contributions plus the error-map keys it
+  // added (ek / eb), so backspacing into it can undo all of them exactly.
+  const [wordStats, setWordStats] = useState<{ c: number; ic: number; ex: number; miss: number; sp: number; ek: string[]; eb: string[] }[]>([]);
   const [capsOn, setCapsOn] = useState(false);
   const [githubUrl, setGithubUrl] = useState("");
   const [fetchingCode, setFetchingCode] = useState(false);
@@ -94,13 +96,17 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     try {
       let rawUrl: URL;
       try { rawUrl = new URL(url); } catch { throw new Error("Invalid URL"); }
-      // Only allow raw.githubusercontent.com or github.com blob URLs
-      const isRaw = rawUrl.hostname === "raw.githubusercontent.com";
-      const isBlob = rawUrl.hostname === "github.com" && rawUrl.pathname.includes("/blob/");
+      if (rawUrl.protocol !== "https:") throw new Error("Only https:// GitHub URLs are supported");
+      // Only allow raw.githubusercontent.com or github.com/<user>/<repo>/blob/<ref>/<path> URLs.
+      const parts = rawUrl.pathname.split("/").filter(Boolean);
+      const isRaw = rawUrl.hostname === "raw.githubusercontent.com" && parts.length >= 4;
+      const isBlob = rawUrl.hostname === "github.com" && parts.length >= 5 && parts[2] === "blob";
       if (!isRaw && !isBlob) throw new Error("Only GitHub file URLs are supported");
+      // Rebuild from path segments (a string replace would also hit "/blob/"
+      // or "github.com" appearing inside a user, repo or file name).
       const fetchUrl = isBlob
-        ? url.replace("github.com", "raw.githubusercontent.com").replace("/blob/", "/")
-        : url;
+        ? `https://raw.githubusercontent.com/${[parts[0], parts[1], ...parts.slice(3)].join("/")}`
+        : `https://raw.githubusercontent.com/${parts.join("/")}`;
       // Hardening: timeout, size cap (check before buffering a huge/binary file)
       const ctrl = new AbortController();
       const timeout = window.setTimeout(() => ctrl.abort(), 10000);
@@ -150,6 +156,7 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     const newWords = gen(useSettingsStore.getState());
     setWords(newWords); setInput(""); setWordIdx(0); setHistory([]); setExtraChars([]); setWordStats([]);
     charErrorRef.current = {}; bigramErrorRef.current = {}; replayRef.current = [];
+    secMarkRef.current = { sec: 0, correct: 0, keys: 0 };
     setStartTime(null); setElapsed(0); setWpm(0); setRaw(0); setWpmHistory([]); setRawHistory([]); setFinished(false);
     setCorrectChars(0); setIncorrectChars(0); setExtraCount(0); setMissedCount(0); setKeystrokes(0);
     setTimeout(() => inputRef.current?.focus(), 10);
@@ -177,6 +184,12 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
   const keystrokeRef = useRef(0);
   const wpmHistoryLenRef = useRef(0);
   const liveAccRef = useRef(liveAcc);
+  // Correct letters of the word being typed (not yet committed with space),
+  // so per-second speed doesn't sit at 0 mid-word and spike on the space.
+  const inputCorrectRef = useRef(0);
+  // Counters at the last whole second: wpmHistory / rawHistory are per-second
+  // speeds (deltas), not the running average from t=0.
+  const secMarkRef = useRef({ sec: 0, correct: 0, keys: 0 });
   const finishRef = useRef<(e?: number) => void>(() => {});
   // Finish is scheduled via setTimeout(0) so the final commit's state lands
   // first. Track the timer so reset()/unmount can cancel a stale finish —
@@ -194,7 +207,11 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     keystrokeRef.current = keystrokes;
     wpmHistoryLenRef.current = wpmHistory.length;
     liveAccRef.current = liveAcc;
-  }, [correctChars, incorrectChars, extraCount, keystrokes, wpmHistory.length, liveAcc]);
+    const cur = words[wordIdx] ?? "";
+    let ok = 0;
+    for (let i = 0; i < input.length && i < cur.length; i++) if (input[i] === cur[i]) ok++;
+    inputCorrectRef.current = ok;
+  }, [correctChars, incorrectChars, extraCount, keystrokes, wpmHistory.length, liveAcc, input, words, wordIdx]);
 
   useEffect(() => {
     if (startTime === null || finished) return;
@@ -206,7 +223,16 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       const curRaw = calcRaw(keystrokeRef.current, e);
       setWpm(curWpm); setRaw(curRaw);
       if (el > 0 && wpmHistoryLenRef.current < el) {
-        setWpmHistory((h) => [...h, curWpm]); setRawHistory((h) => [...h, curRaw]);
+        // Speed within the second(s) since the last sample. A throttled
+        // background tab can skip seconds: spread the delta evenly over them.
+        const mark = secMarkRef.current;
+        const span = Math.max(1, el - mark.sec);
+        const liveCorrect = correctCharsRef.current + inputCorrectRef.current;
+        const secWpm = calcWpm(Math.max(0, liveCorrect - mark.correct), span);
+        const secRaw = calcRaw(Math.max(0, keystrokeRef.current - mark.keys), span);
+        secMarkRef.current = { sec: el, correct: liveCorrect, keys: keystrokeRef.current };
+        const fill = (h: number[], v: number) => [...h, ...Array.from({ length: el - h.length }, () => v)];
+        setWpmHistory((h) => fill(h, secWpm)); setRawHistory((h) => fill(h, secRaw));
         wpmHistoryLenRef.current = el;
         emitTypingTick(1);
       }
@@ -247,8 +273,10 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     }
     const finalWpmScored = calcWpm(scoredCorrect, e);
     const acc = calcAccuracy(scoredCorrect, scoredIncorrect, extraCount, finalMissed);
+    // wpmHistory / rawHistory hold per-second speeds: consistency is the
+    // evenness of raw speed second to second, burst the fastest second.
     const consistency = calcConsistency(rawHistory.length ? rawHistory : [finalRaw]);
-    const burst = Math.max(0, ...wpmHistory, finalWpmScored);
+    const burst = wpmHistory.length ? Math.max(0, ...wpmHistory) : finalWpmScored;
     const charEntries = Object.entries(charErrorRef.current).sort((a, b) => b[1] - a[1]);
     const weakKeys = charEntries.slice(0, 3).map(([k]) => k);
     const bigramEntries = Object.entries(bigramErrorRef.current).sort((a, b) => b[1] - a[1]);
@@ -261,8 +289,8 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       incorrectWords: history.filter((w, i) => w !== words[i]).length,
       time: Math.round(e * 10) / 10, mode: settings.mode, language: settings.language,
       punctuation: settings.punctuation, numbers: settings.numbers,
-      consistency, burst, wpmHistory: wpmHistory.length ? [...wpmHistory, finalWpmScored] : [finalWpmScored],
-      rawHistory: rawHistory.length ? [...rawHistory, finalRaw] : [finalRaw],
+      consistency, burst, wpmHistory: wpmHistory.length ? [...wpmHistory] : [finalWpmScored],
+      rawHistory: rawHistory.length ? [...rawHistory] : [finalRaw],
       timestamp: Date.now(), textLength: words.join(" ").length,
       weakKeys, weakBigrams, charErrorMap: { ...charErrorRef.current }, bigramErrorMap: { ...bigramErrorRef.current },
       replay: replayRef.current.length > 2 ? [...replayRef.current] : undefined,
@@ -274,6 +302,9 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
 
   const handleInput = (val: string) => {
     if (finished) return;
+    // The last word is in and finish() is queued for the next tick: a fast
+    // extra keystroke must not run against a word that doesn't exist.
+    if (finishTimerRef.current || wordIdx >= words.length) return;
     // IME composition (CJK, mobile autocorrect): intermediates are not real
     // keystrokes. Update the display only; the final committed value flows
     // through as a normal change with isComposing === false.
@@ -284,7 +315,7 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     }
     // Stray leading space: ignore completely — no clock, no keystroke.
     // (Starting the timer here would deflate WPM on every accidental tap.)
-    if (val.endsWith(" ") && input.length === 0) { setInput(""); return; }
+    if (val.endsWith(" ") && val.trim().length === 0) { setInput(""); return; }
     const now0 = Date.now();
     if (startTime === null) setStartTime(now0);
     const t0 = startTime ?? now0;
@@ -303,13 +334,15 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       }
     }
     if (val.endsWith(" ")) {
-      if (settings.stopOnWord) {
-        const cur = words[wordIdx] ?? ""; let err = false;
-        for (let i = 0; i < cur.length; i++) if ((input[i] ?? "") !== cur[i]) { err = true; break; }
-        if (err || input.length !== cur.length) return;
-      }
-      const typed = input; const target = words[wordIdx];
+      const target = words[wordIdx];
+      if (!target) return;
+      // The committed word comes from THIS event's value. Reading the `input`
+      // state instead drops/truncates words that arrive as "word " in one
+      // event (IME commit, mobile autocorrect, swipe keyboards, fast typing).
+      const typed = val.slice(0, -1).trimStart().split(/\s+/)[0] ?? "";
+      if (settings.stopOnWord && typed !== target) return;
       let c = 0, ic = 0, ex = 0, miss = 0;
+      const ek: string[] = [], eb: string[] = [];
       const max = Math.max(typed.length, target.length);
       for (let i = 0; i < max; i++) {
         const t = target[i], tt = typed[i];
@@ -318,23 +351,27 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
             ic++;
             const key = t.toLowerCase();
             charErrorRef.current[key] = (charErrorRef.current[key] || 0) + 1;
+            ek.push(key);
             if (i > 0) {
               const bg = (target[i - 1] + t).toLowerCase();
-              if (/^[a-z]{2}$/.test(bg)) bigramErrorRef.current[bg] = (bigramErrorRef.current[bg] || 0) + 1;
+              if (/^[a-z]{2}$/.test(bg)) { bigramErrorRef.current[bg] = (bigramErrorRef.current[bg] || 0) + 1; eb.push(bg); }
             }
           }
         } else if (i >= target.length) ex++; else {
           miss++;
           const key = t.toLowerCase();
           charErrorRef.current[key] = (charErrorRef.current[key] || 0) + 1;
+          ek.push(key);
         }
       }
       setCorrectChars((x) => x + c); setIncorrectChars((x) => x + ic); setExtraCount((x) => x + ex); setMissedCount((x) => x + miss);
-      setKeystrokes((k) => k + 1); // the committing space is a keystroke too
+      // The committing space is a keystroke too, plus any letters that came
+      // in with it (multi-character commits) rather than one at a time.
+      setKeystrokes((k) => k + 1 + Math.max(0, typed.length - input.length));
       // The trailing space counts as a correct char only when the whole word
       // is correct (matches the documented "spaces between correct words").
       const isWordCorrect = c === target.length && ic === 0 && ex === 0 && miss === 0;
-      setWordStats((ws) => [...ws, { c, ic, ex, miss, sp: isWordCorrect ? 1 : 0 }]);
+      setWordStats((ws) => [...ws, { c, ic, ex, miss, sp: isWordCorrect ? 1 : 0, ek, eb }]);
       if (isWordCorrect) setCorrectChars((x) => x + 1);
       if (isWordCorrect) playWordCorrect();
       setHistory((h) => [...h, typed]); setExtraChars((e) => { const cpy = [...e]; cpy[wordIdx] = typed.slice(target.length); return cpy; });
@@ -362,7 +399,7 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
       setCorrectChars((x) => x + cur.length);
       // Last-letter finish: no trailing space typed, none counted (sp: 0),
       // so backspace-undo stays symmetric.
-      setWordStats((ws) => [...ws, { c: cur.length, ic: 0, ex: 0, miss: 0, sp: 0 }]);
+      setWordStats((ws) => [...ws, { c: cur.length, ic: 0, ex: 0, miss: 0, sp: 0, ek: [], eb: [] }]);
       setHistory((h) => [...h, next]);
       setExtraChars((e) => { const cpy = [...e]; cpy[wordIdx] = ""; return cpy; });
       setWordIdx(wordIdx + 1);
@@ -375,23 +412,32 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     setInput(next);
   };
 
+  /** Undo a committed word's counters and its error-map entries (backspace into it). */
+  const undoWord = (st: (typeof wordStats)[number] | undefined) => {
+    if (!st) return;
+    setCorrectChars((x) => x - st.c - st.sp); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss);
+    const dec = (map: Record<string, number>, k: string) => { if (map[k] && --map[k] <= 0) delete map[k]; };
+    for (const k of st.ek) dec(charErrorRef.current, k);
+    for (const k of st.eb) dec(bigramErrorRef.current, k);
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (finished) return;
+    if (finished || finishTimerRef.current) return;
     if (e.key === "Backspace") {
       const ctrl = e.ctrlKey || e.metaKey;
       if (ctrl) {
         e.preventDefault();
         if (input.length > 0) setInput("");
         else if (wordIdx > 0) {
-          const p = wordIdx - 1; const st = wordStats[p];
-          if (st) { setCorrectChars((x) => x - st.c - st.sp); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
+          const p = wordIdx - 1;
+          undoWord(wordStats[p]);
           setHistory((h) => h.slice(0, -1)); setExtraChars((ec) => ec.slice(0, p)); setWordStats((ws) => ws.slice(0, -1)); setWordIdx(p); setInput("");
         }
         return;
       } else if (input.length === 0 && wordIdx > 0) {
         e.preventDefault();
-        const p = wordIdx - 1; const prev = history[p] ?? ""; const st = wordStats[p];
-        if (st) { setCorrectChars((x) => x - st.c - st.sp); setIncorrectChars((x) => x - st.ic); setExtraCount((x) => x - st.ex); setMissedCount((x) => x - st.miss); }
+        const p = wordIdx - 1; const prev = history[p] ?? "";
+        undoWord(wordStats[p]);
         setHistory((h) => h.slice(0, -1)); setExtraChars((ec) => ec.slice(0, p)); setWordStats((ws) => ws.slice(0, -1)); setWordIdx(p); setInput(prev);
         return;
       }
@@ -548,7 +594,18 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
   }, [updateCaret]);
 
   const bestWpm = useHistoryStore((s) => s.bestWpm());
-  const bestReplayRun = useHistoryStore((s) => s.results.find((r) => r.replay && r.replay.length > 4));
+  // The ghost replays your FASTEST recorded run (history is newest-first, so
+  // `find` would pick the latest one), preferring runs of the current mode.
+  const bestReplayRun = useHistoryStore((s) => {
+    let best: (typeof s.results)[number] | undefined;
+    let bestSame: (typeof s.results)[number] | undefined;
+    for (const r of s.results) {
+      if (!r.replay || r.replay.length <= 4) continue;
+      if (!best || r.wpm > best.wpm) best = r;
+      if (r.mode === settings.mode && (!bestSame || r.wpm > bestSame.wpm)) bestSame = r;
+    }
+    return bestSame ?? best;
+  });
   const ghostTarget = settings.ghost ? (settings.ghostWpm || bestWpm || 0) : 0;
   const updateGhost = useCallback(() => {
     const ghost = ghostRef.current;
@@ -556,7 +613,8 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     if (!ghost || !container || !settings.ghost || !startTime || finished) { if (ghost) ghost.style.opacity = "0"; return; }
 
     let gWordIdx = 0, gCharIdx = 0;
-    const useReplay = bestReplayRun?.replay && bestReplayRun.replay.length > 4;
+    // A custom ghost speed wins; otherwise replay the best run keystroke by keystroke.
+    const useReplay = !settings.ghostWpm && bestReplayRun?.replay && bestReplayRun.replay.length > 4;
     if (useReplay) {
       // TRUE ghost — replay the best run keystroke-for-keystroke
       const evts = bestReplayRun!.replay!;
@@ -601,7 +659,7 @@ export function TypingArea({ onResult, keyTrigger, drillWords, onDrillDone, fixe
     ghost.style.opacity = "0.45";
     ghost.style.background = useReplay ? "var(--accent-light)" : "var(--text-faint)";
     ghost.style.borderRadius = "999px";
-  }, [words, settings.ghost, ghostTarget, startTime, finished, bestReplayRun]);
+  }, [words, settings.ghost, settings.ghostWpm, ghostTarget, startTime, finished, bestReplayRun]);
 
   useLayoutEffect(() => { updateGhost(); }, [updateGhost, elapsed, wordIdx, input]);
   useEffect(() => {

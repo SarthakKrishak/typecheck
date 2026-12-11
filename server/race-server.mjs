@@ -1,4 +1,4 @@
-// race-server.mjs — authoritative WebSocket relay for KeyKO races.
+// race-server.mjs — authoritative WebSocket relay for KeyKO races + arena.
 //
 // Why this exists: PeerJS/WebRTC (0.peerjs.com cloud signaling) is flaky —
 // NAT traversal fails, the free cloud 503s, and rooms silently degrade to
@@ -16,42 +16,177 @@
 // Local dev needs nothing — the app tries ws://<hostname>:8787 automatically
 // on localhost and falls back to P2P when the server isn't running.
 //
-// Protocol (JSON, all messages have string `t`):
+// Environment (all optional):
+//   PORT                     listen port (8787)
+//   ALLOWED_ORIGINS          comma-separated Origin allow-list for WebSockets
+//   TRUST_PROXY              auto | cloudflare | fly | xff | none — which proxy
+//                            header carries the real client IP (see clientIp)
+//   LEADERBOARD_FILE         ./data/leaderboard.json
+//   STATS_FILE               ./data/stats.json
+//   STATS_TOKEN              enables GET /stats and the /admin dashboard
+//   RACE_MAX_CONNECTIONS / RACE_MAX_CONN_PER_IP / RACE_MAX_ROOMS / TT_MAX_ROOMS
+//
+// Race protocol (JSON, all messages have string `t`):
 //   c->s  {t:"create", v:1, code, name, clientId, words[], limit, passcode, mode}
 //   c->s  {t:"join",   v:1, code, name, clientId, passcode}
-//   c->s  {t:"progress", p, wpm, finished, finishedAt?}
+//   c->s  {t:"progress", p, wpm, finished}
 //   c->s  {t:"start"}            (host only — resets + countdowns everyone)
 //   c->s  {t:"bye"} | {t:"ping", now}
-//   s->c  {t:"welcome", youId, roster, words, limit, isPrivate, mode, startsAt}
-//   s->c  {t:"roster", players} | {t:"countdown", startsAt} | {t:"allDone"}
+//   s->c  {t:"welcome", youId, roster, words, limit, isPrivate, mode, startsAt, startsIn}
+//   s->c  {t:"roster", players} | {t:"countdown", startsAt, startsIn} | {t:"allDone"}
 //   s->c  {t:"reject", reason} | {t:"hostLeft"} | {t:"hostMigrated", newHostId}
 //   s->c  {t:"pong", now}
+// `startsIn` (ms, relative) is what clients should use: wall clocks differ
+// between devices. `startsAt` stays for older clients.
 // A `welcome` resolves the join; anything else before it is a lobby failure.
 
 import { createServer } from "node:http";
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import { FIGHT_WORDS } from "./words.mjs";
+import { createStats } from "./stats.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+
+// ── Network trust ────────────────────────────────────────────────────
+// Proxy headers are only believed when this server really sits behind
+// that proxy; otherwise any client could send its own CF-Connecting-IP /
+// X-Forwarded-For and dodge the per-IP limits.
+//   cloudflare: CF-Connecting-IP (Cloudflare overwrites it). Render's
+//               *.onrender.com edge is Cloudflare, so "auto" picks this there.
+//   fly:        Fly-Client-IP (set by Fly's proxy).
+//   xff:        the RIGHTMOST X-Forwarded-For hop (appended by your proxy).
+//   none:       the TCP peer address (direct exposure, VPS, local dev).
+const TRUST_PROXY = (() => {
+  const v = String(process.env.TRUST_PROXY || "auto").trim().toLowerCase();
+  if (v === "auto") {
+    if (process.env.RENDER) return "cloudflare";
+    if (process.env.FLY_APP_NAME) return "fly";
+    if (process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID) return "xff";
+    return "none";
+  }
+  if (v === "true" || v === "1") return "xff";
+  return ["cloudflare", "fly", "xff", "none"].includes(v) ? v : "none";
+})();
+
+function clientIp(req) {
+  const sock = String(req.socket?.remoteAddress || "?");
+  const header = (name) => { const v = req.headers[name]; return typeof v === "string" ? v.trim().slice(0, 64) : ""; };
+  const rightmostXff = () => {
+    const hops = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
+    return hops.length ? hops[hops.length - 1].slice(0, 64) : "";
+  };
+  if (TRUST_PROXY === "cloudflare") return header("cf-connecting-ip") || rightmostXff() || sock;
+  if (TRUST_PROXY === "fly") return header("fly-client-ip") || rightmostXff() || sock;
+  if (TRUST_PROXY === "xff") return rightmostXff() || sock;
+  return sock;
+}
+
+function clientCountry(req) {
+  if (TRUST_PROXY !== "cloudflare") return "";
+  const c = String(req.headers["cf-ipcountry"] || "").toUpperCase();
+  return /^[A-Z]{2}$/.test(c) && c !== "XX" && c !== "T1" ? c : "";
+}
+
+/** A request URL that can't crash the process (malformed targets throw). */
+function parseUrl(req) {
+  try { return new URL(req.url || "/", "http://localhost"); } catch { return null; }
+}
+
+/** Fixed-window limiter: `ok(key)` is false once `max` hits land within `windowMs`. */
+function limiter(max, windowMs = 60_000) {
+  const hits = new Map();
+  setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (now > h.reset) hits.delete(k); }, windowMs).unref?.();
+  return {
+    ok(key) {
+      const now = Date.now();
+      const h = hits.get(key);
+      if (!h || now > h.reset) { hits.set(key, { n: 1, reset: now + windowMs }); return true; }
+      h.n++;
+      return h.n <= max;
+    },
+    count(key) { const h = hits.get(key); return h && Date.now() <= h.reset ? h.n : 0; },
+  };
+}
+
+function safeEqual(a, b) {
+  const x = createHash("sha256").update(String(a)).digest();
+  const y = createHash("sha256").update(String(b)).digest();
+  return timingSafeEqual(x, y);
+}
+
+/** Read a small request body; replies 413 and drops the connection when it's too big. */
+function readBody(req, res, max, cb) {
+  let body = "";
+  let done = false;
+  req.on("data", (c) => {
+    if (done) return;
+    body += c;
+    if (body.length > max) {
+      done = true;
+      res.writeHead(413, { "content-type": "text/plain; charset=utf-8", connection: "close", "access-control-allow-origin": "*" });
+      res.end("too large", () => req.destroy());
+    }
+  });
+  req.on("end", () => { if (!done) { done = true; cb(body); } });
+  req.on("error", () => { done = true; });
+}
+
+/** Debounced async JSON save (never blocks the event loop on a big write). */
+function jsonSaver(file, label) {
+  let saving = false;
+  return async (data) => {
+    if (saving) return false;
+    saving = true;
+    try {
+      await mkdir(dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      await writeFile(tmp, JSON.stringify(data()));
+      await rename(tmp, file);
+      return true;
+    } catch (e) {
+      console.warn(`[race-server] ${label} save failed:`, e?.message);
+      return false;
+    } finally {
+      saving = false;
+    }
+  };
+}
+
+// ── Usage analytics ──────────────────────────────────────────────────
+const STATS_TOKEN = (process.env.STATS_TOKEN || "").trim();
+const stats = createStats({ file: process.env.STATS_FILE || "./data/stats.json" });
+setInterval(() => { void stats.flush(); }, 30_000).unref?.();
+const visitRate = limiter(30);
+const statsAuthFails = limiter(10);
 
 // ── Arena leaderboard ────────────────────────────────────────────────
 // GET  /lb?arena=<0..6>&limit=50  → { arena, total, players:[{pid,name,color,style,trophies,played,wins,bestWpm}] }
-// POST /lb  {clientId,name,color,style,trophies,played,wins,bestWpm} → { ok, pid }
+// POST /lb  {clientId,name,color,style}  → { ok, pid, listed, trophies?, played?, wins?, bestWpm? }
 // Players are keyed by pid = sha256(clientId)[0:16]; the clientId itself is
 // a private key that never leaves the server, so nobody can overwrite
-// someone else's entry from the public list. Stats are self-reported (CPU
-// bouts happen client-side), so the server clamps anything implausible:
-// trophies can only rise by ≤36 per newly played match.
+// someone else's entry from the public list.
+// Ranked results are recorded HERE, by the referee, when a server-run bout
+// ends (online 1v1 or the server's arena CPU). Self-reported careers are no
+// longer trusted: POST /lb only updates a listed player's name/colour/style.
 // Persisted as JSON at LEADERBOARD_FILE (default ./data/leaderboard.json).
 const ARENA_MINS = [0, 150, 400, 750, 1200, 1800, 2600];
+// Mirrors ARENA_CPU in src/arena/game/rules.ts (index = arena id).
+const ARENA_CPU = [
+  { wpm: 30, accuracy: 0.9 }, { wpm: 40, accuracy: 0.92 }, { wpm: 50, accuracy: 0.935 }, { wpm: 60, accuracy: 0.945 },
+  { wpm: 72, accuracy: 0.955 }, { wpm: 85, accuracy: 0.965 }, { wpm: 100, accuracy: 0.975 },
+];
 const LB_FILE = process.env.LEADERBOARD_FILE || "./data/leaderboard.json";
 const LB_MAX = 50_000;
 const LB_RATE = 30; // requests / minute / IP
-const LB_NEW_MAX = 1800; // trophies a brand-new entry may claim
-const LB_NEW_MAX_PLAYED = 2000; // and matches
+const LB_SEED_MAX = 1800; // a self-reported career only picks CPU difficulty, capped here
 const lbCache = new Map(); // "arena:limit" -> { at, body }
 const lb = new Map(); // pid -> entry
-const lbHits = new Map(); // ip -> { n, reset }
+const lbRate = limiter(LB_RATE);
 let lbDirty = false;
 
 try {
@@ -59,23 +194,67 @@ try {
   if (Array.isArray(saved)) for (const e of saved) if (e && typeof e.pid === "string") lb.set(e.pid, e);
 } catch { /* first run */ }
 
-setInterval(() => {
+const saveLb = jsonSaver(LB_FILE, "leaderboard");
+setInterval(async () => {
   if (!lbDirty) return;
   lbDirty = false;
-  try {
-    mkdirSync(dirname(LB_FILE), { recursive: true });
-    const tmp = `${LB_FILE}.tmp`;
-    writeFileSync(tmp, JSON.stringify([...lb.values()]));
-    renameSync(tmp, LB_FILE);
-  } catch (e) {
-    console.warn("[race-server] leaderboard save failed:", e?.message);
-  }
+  if (!(await saveLb(() => [...lb.values()]))) lbDirty = true;
 }, 5000).unref?.();
+
+const pidOf = (clientId) => createHash("sha256").update(clientId).digest("hex").slice(0, 16);
+
+function arenaIdFor(trophies) {
+  let id = 0;
+  for (let i = 0; i < ARENA_MINS.length; i++) if (trophies >= ARENA_MINS[i]) id = i;
+  return id;
+}
 
 function arenaRange(id) {
   const lo = ARENA_MINS[id] ?? 0;
   const hi = ARENA_MINS[id + 1] ?? Infinity;
   return [lo, hi];
+}
+
+/** Mirrors trophyDelta in src/arena/game/rules.ts. */
+function trophyDelta(outcome, ko) {
+  if (outcome === "win") return 30 + (ko ? 6 : 0);
+  if (outcome === "draw") return 4;
+  return -18;
+}
+
+/**
+ * Make space for a new entry. Established players are protected: the
+ * entry evicted is the one with the fewest bouts, then fewest trophies,
+ * then the longest idle — never simply the oldest.
+ */
+function lbMakeRoom() {
+  if (lb.size < LB_MAX) return;
+  let victim = null;
+  for (const e of lb.values()) {
+    if (!victim || e.played < victim.played || (e.played === victim.played && (e.trophies < victim.trophies || (e.trophies === victim.trophies && e.updatedAt < victim.updatedAt)))) victim = e;
+  }
+  if (victim) lb.delete(victim.pid);
+}
+
+/** Record one refereed ranked result for a player. */
+function lbRecord(p, outcome, ko, wpm) {
+  if (!p.pid) return;
+  const now = Date.now();
+  let e = lb.get(p.pid);
+  if (!e) {
+    lbMakeRoom();
+    e = { pid: p.pid, name: p.profile.name, color: p.profile.color, style: p.profile.style, trophies: 0, played: 0, wins: 0, bestWpm: 0, updatedAt: now, grownAt: now };
+    lb.set(p.pid, e);
+  }
+  e.name = p.profile.name; e.color = p.profile.color; e.style = p.profile.style;
+  e.played += 1;
+  if (outcome === "win") e.wins += 1;
+  e.trophies = Math.max(0, e.trophies + trophyDelta(outcome, ko));
+  e.bestWpm = Math.max(e.bestWpm || 0, Math.max(0, Math.min(ARENA_MAX_WPM, Math.round(wpm || 0))));
+  e.updatedAt = now;
+  e.grownAt = now;
+  lbDirty = true;
+  lbCache.clear();
 }
 
 function lbJson(res, code, body) {
@@ -86,34 +265,12 @@ function lbJson(res, code, body) {
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "content-type",
   });
-  res.end(JSON.stringify(body));
+  res.end(code === 204 ? undefined : JSON.stringify(body));
 }
-
-/**
- * The caller's real IP. Behind Cloudflare (Render) use CF-Connecting-IP; else
- * the RIGHTMOST X-Forwarded-For hop (appended by our proxy). The leftmost
- * entry is client-supplied and trivially spoofable.
- */
-function clientIp(req) {
-  const cf = req.headers["cf-connecting-ip"];
-  if (typeof cf === "string" && cf) return cf.trim();
-  const xff = String(req.headers["x-forwarded-for"] || "").split(",").map((x) => x.trim()).filter(Boolean);
-  return xff.length ? xff[xff.length - 1] : req.socket.remoteAddress || "?";
-}
-
-function lbRateOk(req) {
-  const ip = clientIp(req);
-  const now = Date.now();
-  const h = lbHits.get(ip);
-  if (!h || now > h.reset) { lbHits.set(ip, { n: 1, reset: now + 60_000 }); return true; }
-  h.n++;
-  return h.n <= LB_RATE;
-}
-setInterval(() => { const now = Date.now(); for (const [ip, h] of lbHits) if (now > h.reset) lbHits.delete(ip); }, 60_000).unref?.();
 
 function handleLeaderboard(req, res, url) {
   if (req.method === "OPTIONS") { lbJson(res, 204, {}); return; }
-  if (!lbRateOk(req)) { lbJson(res, 429, { error: "slow down" }); return; }
+  if (!lbRate.ok(clientIp(req))) { lbJson(res, 429, { error: "slow down" }); return; }
   if (req.method === "GET") {
     const id = Math.max(0, Math.min(ARENA_MINS.length - 1, Number(url.searchParams.get("arena")) | 0));
     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 50));
@@ -130,55 +287,22 @@ function handleLeaderboard(req, res, url) {
     return;
   }
   if (req.method === "POST") {
-    let body = "";
-    let tooBig = false;
-    req.on("data", (c) => {
-      if (tooBig) return;
-      body += c;
-      if (body.length > 2048) { tooBig = true; body = ""; lbJson(res, 413, { error: "too large" }); }
-    });
-    req.on("end", () => {
-      if (tooBig) return;
+    readBody(req, res, 2048, (body) => {
       let m;
       try { m = JSON.parse(body); } catch { lbJson(res, 400, { error: "bad json" }); return; }
       const clientId = cleanStr(m?.clientId, 64);
       if (clientId.length < 8) { lbJson(res, 400, { error: "bad id" }); return; }
-      const pid = createHash("sha256").update(clientId).digest("hex").slice(0, 16);
+      const pid = pidOf(clientId);
+      const e = lb.get(pid);
+      if (!e) { lbJson(res, 200, { ok: true, pid, listed: false }); return; }
+      // Cosmetics only: the referee owns trophies / played / wins / bestWpm.
       const prof = arenaProfile(m);
-      const n = (v, max) => (Number.isFinite(v) ? Math.max(0, Math.min(max, Math.round(v))) : 0);
-      const prev = lb.get(pid);
-      let played = n(m.played, 1e6);
-      let wins = Math.min(n(m.wins, 1e6), played);
-      let trophies = Math.min(n(m.trophies, 1e6), played * 36);
-      if (prev) {
-        // Played/wins never go down. New matches can't arrive faster than one
-        // bout takes (~20s incl. intro), so a tampered "played" can't jump.
-        // Growth is earned by elapsed time since the last growth: a real ranked
-        // bout (search + 7.5s intro + fight + result) takes ≥30s.
-        // Honest clients lose nothing: stats are cumulative and catch up later.
-        const maxNew = Math.floor((Date.now() - (prev.grownAt ?? prev.updatedAt)) / 30_000);
-        played = Math.min(Math.max(played, prev.played), prev.played + maxNew);
-        wins = Math.max(Math.min(wins, played), prev.wins);
-        const newMatches = played - prev.played;
-        trophies = Math.min(trophies, prev.trophies + newMatches * 36);
-      } else {
-        // A first submission (or after a server reset) may carry a real local
-        // career, but not an absurd one.
-        trophies = Math.min(trophies, LB_NEW_MAX);
-        played = Math.min(played, LB_NEW_MAX_PLAYED);
-        wins = Math.min(wins, played);
+      if (e.name !== prof.name || e.color !== prof.color || e.style !== prof.style) {
+        e.name = prof.name; e.color = prof.color; e.style = prof.style;
+        lbDirty = true;
+        lbCache.clear();
       }
-      const grownAt = !prev || played > prev.played ? Date.now() : (prev.grownAt ?? prev.updatedAt);
-      const bestWpm = prev ? Math.max(prev.bestWpm, n(m.bestWpm, 300)) : n(m.bestWpm, 300);
-      if (!prev && lb.size >= LB_MAX) {
-        let oldest = null;
-        for (const e of lb.values()) if (!oldest || e.updatedAt < oldest.updatedAt) oldest = e;
-        if (oldest) lb.delete(oldest.pid);
-      }
-      lb.set(pid, { pid, name: prof.name, color: prof.color, style: prof.style, trophies, played, wins, bestWpm, updatedAt: Date.now(), grownAt });
-      lbDirty = true;
-      lbCache.clear();
-      lbJson(res, 200, { ok: true, pid });
+      lbJson(res, 200, { ok: true, pid, listed: true, trophies: e.trophies, played: e.played, wins: e.wins, bestWpm: e.bestWpm });
     });
     return;
   }
@@ -196,29 +320,45 @@ const MAX_ROOMS = Math.max(1, Number(process.env.RACE_MAX_ROOMS || 10000));
 const PROTO_V = 1;
 const MAX_NAME = 24;
 const MAX_WPM = 300;
-const MAX_PROGRESS_JUMP = 30;
+const RACE_MAX_CPS = (MAX_WPM * 5) / 60; // fastest plausible typing, chars per second
+const RACE_MAX_WORDS = 400;
 const MIN_MSG_GAP = 80; // ms per-client rate limit on progress
 const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 const HEARTBEAT_MS = 15_000;
+const START_DELAY_MS = 3200;
+// Private-room passcode guessing: per IP+room and per IP, per 10 minutes.
+const PASS_FAILS_PER_ROOM = 5;
+const PASS_FAILS_PER_IP = 20;
+const passFailRoom = limiter(PASS_FAILS_PER_ROOM, 10 * 60_000);
+const passFailIp = limiter(PASS_FAILS_PER_IP, 10 * 60_000);
 
 const rooms = new Map(); // CODE -> room
 
 // ── KeyKO: 1v1 matchmaking + fight referee ─────────────────
 // Protocol (JSON):
-//   c->s {t:"mm.queue", v:1, clientId, profile:{name,color,style,catchphrase}, stats:{played,wins,trophies,bestWpm}, words[]}
-//   c->s {t:"mm.cancel"} | {t:"f.state", s:{dealt,self,combo,wpm,acc,act,heavy,seq}} | {t:"bye"}
-//   s->c {t:"mm.queued"} | {t:"mm.matched", opponent, words, startsIn}
+//   c->s {t:"mm.queue", v:1, clientId, profile:{name,color,style,catchphrase}, stats:{played,wins,trophies,bestWpm}, sport, room?}
+//   c->s {t:"mm.cpu"}   (ranked search: nobody came, fight the server's arena CPU)
+//   c->s {t:"mm.cancel"} | {t:"f.state", s:{dealt,self,combo,wpm,acc,act,heavy,seq}} | {t:"f.skip"} | {t:"bye"}
+//   s->c {t:"mm.queued"} | {t:"mm.matched", opponent, words, sport, startsIn}
 //   s->c {t:"f.opp", s} | {t:"f.over", winner:"you"|"opp"|"draw", reason:"ko"|"time"|"forfeit"}
 // Health is derived from cumulative counters: hp(A) = 100 − dealt(B) − self(A).
-// The server is the referee: it caps damage rates and declares the result.
+// The server is the referee: it picks the words, caps damage to what the
+// fastest plausible typist could deal on THOSE words in the time elapsed,
+// runs ranked CPU opponents itself and declares (and records) the result.
 const ARENA_MAX_HP = 100;
 const ARENA_ROUND_MS = 99_000;
 const ARENA_PRE_FIGHT_MS = 7_500;
-const ARENA_MAX_DPS = 25; // generous ceiling (~200 WPM with a full combo)
+const ARENA_SKIP_TO_MS = 3_600; // client 3-2-1 countdown after skipping a CPU intro
+const ARENA_MAX_WPM = 250; // sustained ceiling for the damage cap (world-class)
+const ARENA_MAX_CPS = (ARENA_MAX_WPM * 5) / 60;
+const ARENA_CAP_GRACE_S = 1; // latency + timer jitter allowance
+const ARENA_FIGHT_WORDS = 240;
 const ARENA_ACTS = new Set(["jab", "cross", "hook", "kick", "uppercut", "special", "miss"]);
 const mmQueue = []; // connection states waiting for an opponent
 const MM_QUEUE_MAX = 5000;
-const ARENA_SPORTS = new Set(["boxing", "kungfu", "fencing"]);
+// Venue only: every sport uses the same damage rules (src/arena/game/rules.ts).
+const ARENA_SPORTS = new Set(["boxing", "kungfu", "fencing", "archery"]);
+const activeFights = new Set();
 let fightSeq = 0;
 
 function arenaProfile(p) {
@@ -231,13 +371,58 @@ function arenaProfile(p) {
 function arenaStats(s) {
   const o = s && typeof s === "object" ? s : {};
   const n = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1e7, Math.round(v))) : 0);
-  return { played: n(o.played), wins: n(o.wins), trophies: n(o.trophies), bestWpm: n(o.bestWpm) };
+  return { played: n(o.played), wins: n(o.wins), trophies: n(o.trophies), bestWpm: Math.min(MAX_WPM, n(o.bestWpm)) };
 }
 
-function arenaWords(w) {
-  if (!Array.isArray(w)) return null;
-  const out = w.filter((x) => typeof x === "string" && /^[a-z]{1,20}$/.test(x)).slice(0, 400);
-  return out.length >= 50 ? out : null;
+/** Stats shown to opponents / used for pairing: the server's record when there is one. */
+function publicStatsFor(pid, reported) {
+  const e = pid ? lb.get(pid) : null;
+  if (e) return { played: e.played, wins: e.wins, trophies: e.trophies, bestWpm: e.bestWpm };
+  return { ...reported, trophies: Math.min(reported.trophies, LB_SEED_MAX) };
+}
+
+/** A fresh fight word list chosen by the server (no back-to-back repeats). */
+function serverFightWords(n = ARENA_FIGHT_WORDS) {
+  const out = [];
+  let prev = "";
+  while (out.length < n) {
+    const w = FIGHT_WORDS[Math.floor(Math.random() * FIGHT_WORDS.length)];
+    if (w !== prev) out.push(w);
+    prev = w;
+  }
+  return out;
+}
+
+/**
+ * Best-case damage curve for a word list: after typing `chars[k]`
+ * characters (k clean words + spaces, perfect combo) a fighter can have
+ * dealt at most `dmg[k]`. Mirrors wordAttack in src/arena/game/rules.ts.
+ */
+function damageBound(words) {
+  const N = 1400; // covers 99 s at ARENA_MAX_WPM even on 1-letter words
+  const chars = new Float64Array(N + 1);
+  const dmg = new Float64Array(N + 1);
+  for (let k = 0; k < N; k++) {
+    const w = words[k % words.length];
+    const base = 1 + 0.35 * Math.min(12, w.length);
+    const combo = k + 1;
+    const d = combo % 10 === 0 ? r1(base * 2.5) : combo >= 5 ? r1(base * 1.5) : r1(base);
+    chars[k + 1] = chars[k] + w.length + 1;
+    dmg[k + 1] = r1(dmg[k] + d);
+  }
+  return { chars, dmg };
+}
+
+/** Most damage a fighter could plausibly have dealt `sinceStartMs` into the bout. */
+function dealtCap(bound, sinceStartMs) {
+  const allowed = (Math.max(0, sinceStartMs) / 1000 + ARENA_CAP_GRACE_S) * ARENA_MAX_CPS;
+  let lo = 0, hi = bound.chars.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (bound.chars[mid] <= allowed) lo = mid; else hi = mid - 1;
+  }
+  // Small slack: skipping a word with a typo can reshuffle combos a little.
+  return r1(bound.dmg[lo] * 1.1 + 2);
 }
 
 function mmDequeue(st) {
@@ -254,15 +439,30 @@ function fightEnd(f, winnerIdx, reason) {
   if (f.over) return;
   f.over = true;
   clearTimeout(f.timer);
+  if (f.cpu) clearInterval(f.cpu.tick);
+  activeFights.delete(f);
+  // Walking away from a CPU before the bell (e.g. the client gave up waiting
+  // for this server's reply and fought locally) isn't a ranked result.
+  const record = f.ranked && !(f.cpu && reason === "forfeit" && Date.now() < f.startsAt);
   f.players.forEach((p, i) => {
-    send(p.ws, { t: "f.over", winner: winnerIdx == null ? "draw" : winnerIdx === i ? "you" : "opp", reason });
-    p.fight = null;
+    if (p.ws) send(p.ws, { t: "f.over", winner: winnerIdx == null ? "draw" : winnerIdx === i ? "you" : "opp", reason });
+    if (p.fight === f) p.fight = null;
+    if (record && !p.isCpu) {
+      const outcome = winnerIdx == null ? "draw" : winnerIdx === i ? "win" : "loss";
+      lbRecord(p, outcome, reason === "ko", f.wpm[i]);
+    }
   });
 }
 
 function fightDecide(f) {
   const a = fightHp(f, 0), b = fightHp(f, 1);
   fightEnd(f, Math.abs(a - b) < 0.05 ? null : a > b ? 0 : 1, "time");
+}
+
+function fightCheckKo(f, side) {
+  const other = side === 0 ? 1 : 0;
+  if (fightHp(f, other) <= 0) fightEnd(f, side, "ko");
+  else if (fightHp(f, side) <= 0) fightEnd(f, other, "ko");
 }
 
 function mmTryPair() {
@@ -276,6 +476,8 @@ function mmTryPair() {
     for (let j = i + 1; j < mmQueue.length; j++) {
       const c = mmQueue[j];
       if (c.room !== a.room) continue;
+      // The same player in two tabs can't farm trophies off themselves.
+      if (a.pid && c.pid === a.pid) continue;
       if (bestJ < 0 || Math.abs(c.stats.trophies - a.stats.trophies) < Math.abs(mmQueue[bestJ].stats.trophies - a.stats.trophies)) bestJ = j;
     }
     if (bestJ < 0) continue;
@@ -287,24 +489,78 @@ function mmTryPair() {
   }
 }
 
-function startArenaFight(a, b) {
-  const now = Date.now();
+function newFight(players, words, startsIn, ranked) {
   const f = {
     id: ++fightSeq,
-    players: [a, b],
+    players,
     state: [{ dealt: 0, self: 0, seq: 0 }, { dealt: 0, self: 0, seq: 0 }],
-    startsAt: now + ARENA_PRE_FIGHT_MS,
+    wpm: [0, 0],
+    words,
+    bound: damageBound(words),
+    startsAt: Date.now() + startsIn,
+    ranked,
     over: false,
     timer: null,
+    cpu: null,
   };
-  f.timer = setTimeout(() => fightDecide(f), ARENA_PRE_FIGHT_MS + ARENA_ROUND_MS + 1200);
-  a.fight = f; a.idx = 0;
-  b.fight = f; b.idx = 1;
-  const words = a.words;
+  f.timer = setTimeout(() => fightDecide(f), startsIn + ARENA_ROUND_MS + 1200);
+  players.forEach((p, i) => { p.fight = f; p.idx = i; });
+  activeFights.add(f);
+  return f;
+}
+
+function startArenaFight(a, b) {
+  const ranked = !a.room;
+  const words = serverFightWords();
+  newFight([a, b], words, ARENA_PRE_FIGHT_MS, ranked);
+  stats.count(ranked ? "rankedHuman" : "duels");
   // The venue sport is the longest-waiting player's choice.
   const sport = a.sport || "boxing";
   send(a.ws, { t: "mm.matched", opponent: { ...b.profile, stats: b.stats }, words, sport, startsIn: ARENA_PRE_FIGHT_MS });
   send(b.ws, { t: "mm.matched", opponent: { ...a.profile, stats: a.stats }, words, sport, startsIn: ARENA_PRE_FIGHT_MS });
+}
+
+/**
+ * Ranked fallback: one of the arena's CPU house fighters, run here so the
+ * result is refereed like any other ranked bout. Its strength follows the
+ * higher of the server's record and the player's own (capped) claim, so
+ * nobody can talk their way into an easier CPU.
+ */
+function startCpuFight(st) {
+  const seeded = Math.min(st.reported?.trophies ?? 0, LB_SEED_MAX);
+  const trophies = Math.max(st.stats.trophies, seeded);
+  const arena = arenaIdFor(trophies);
+  const strength = ARENA_CPU[arena];
+  const house = Math.floor(Math.random() * 8); // index into houseFighters(arena) on the client
+  const style = TT_STYLES[house % TT_STYLES.length];
+  const wpm = Math.max(18, Math.round((strength.wpm + (Math.random() - 0.5) * 10) * (0.9 + Math.random() * 0.1)));
+  const cpu = {
+    ws: null, isCpu: true, pid: null, fight: null, idx: 1,
+    profile: { name: TT_BOT_NAMES[Math.floor(Math.random() * TT_BOT_NAMES.length)], color: TT_COLORS[house % TT_COLORS.length], style, catchphrase: "Beep boop. Prepare to be punched." },
+    stats: { played: 0, wins: 0, trophies: ARENA_MINS[arena], bestWpm: strength.wpm },
+  };
+  const words = serverFightWords();
+  const f = newFight([st, cpu], words, ARENA_PRE_FIGHT_MS, true);
+  f.cpu = { wpm, acc: strength.accuracy, style, bot: ttBot(words, wpm, strength.accuracy, style, f.startsAt), tick: null };
+  f.cpu.tick = setInterval(() => cpuTick(f), 50);
+  stats.count("rankedCpu");
+  send(st.ws, {
+    t: "mm.matched",
+    opponent: { ...cpu.profile, stats: cpu.stats, cpu: { arena, house, wpm, acc: strength.accuracy } },
+    words, sport: st.sport || "boxing", startsIn: ARENA_PRE_FIGHT_MS,
+  });
+}
+
+function cpuTick(f) {
+  if (f.over) return;
+  const s = f.cpu.bot.tick(Date.now());
+  if (!s) return;
+  const cur = f.state[1];
+  cur.dealt = Math.max(cur.dealt, s.dealt);
+  cur.self = Math.max(cur.self, s.self);
+  cur.seq++;
+  send(f.players[0].ws, { t: "f.opp", s: { ...s, dealt: cur.dealt, self: cur.self, seq: cur.seq } });
+  fightCheckKo(f, 1);
 }
 
 /** Returns true when the message belonged to the arena protocol. */
@@ -317,56 +573,78 @@ function handleArena(ws, m, st) {
       return true;
     }
     if (st.fight || mmQueue.includes(st)) return true;
-    const words = arenaWords(m.words);
-    if (!words) { send(ws, { t: "reject", reason: "Bad word list" }); return true; }
     if (mmQueue.length >= MM_QUEUE_MAX) { send(ws, { t: "reject", reason: "Matchmaking is busy — try again shortly" }); return true; }
+    // Fight words are chosen by the server; any `words` the client sends are ignored.
     st.sport = ARENA_SPORTS.has(m.sport) ? m.sport : "boxing";
     // Private duel: only players sharing the same code are paired.
     const room = typeof m.room === "string" ? m.room.toUpperCase() : "";
     st.room = /^[A-Z0-9]{4,8}$/.test(room) ? room : "";
+    const clientId = cleanStr(m.clientId, 64);
+    st.pid = clientId.length >= 8 ? pidOf(clientId) : null;
     st.ws = ws;
     st.profile = arenaProfile(m.profile);
-    st.stats = arenaStats(m.stats);
-    st.words = words;
+    st.reported = arenaStats(m.stats);
+    st.stats = publicStatsFor(st.pid, st.reported);
     st.arena = true;
+    if (st.pid) stats.arenaPlayer(st.pid);
     mmQueue.push(st);
     send(ws, { t: "mm.queued" });
     mmTryPair();
+    return true;
+  }
+  if (m.t === "mm.cpu") {
+    // Only a ranked search can fall back to a CPU (duels wait for the friend).
+    if (!mmQueue.includes(st) || st.room || st.fight) return true;
+    mmDequeue(st);
+    startCpuFight(st);
     return true;
   }
   if (m.t === "mm.cancel") {
     mmDequeue(st);
     return true;
   }
+  if (m.t === "f.skip") {
+    // Skip a CPU bout's intro: the bell rings after the 3-2-1. The server's
+    // start sits slightly earlier than the client's, never later.
+    const f = st.fight;
+    const now = Date.now();
+    if (f && f.cpu && !f.over && now < f.startsAt - ARENA_SKIP_TO_MS) {
+      f.startsAt = now + ARENA_SKIP_TO_MS - 500;
+      f.cpu.bot = ttBot(f.words, f.cpu.wpm, f.cpu.acc, f.cpu.style, f.startsAt);
+      clearTimeout(f.timer);
+      f.timer = setTimeout(() => fightDecide(f), f.startsAt - now + ARENA_ROUND_MS + 1200);
+    }
+    return true;
+  }
   if (m.t === "f.state") {
     const f = st.fight;
     if (!f || f.over) return true;
     const now = Date.now();
-    if (now < f.startsAt - 500) return true;
+    // Clients start after us (they add our startsIn to the moment they hear
+    // it), so anything earlier is not a real typing update.
+    if (now < f.startsAt) return true;
     const s = m.s && typeof m.s === "object" ? m.s : {};
     const cur = f.state[st.idx];
-    const elapsed = Math.max(0, (now - f.startsAt) / 1000);
-    const cap = (elapsed + 1) * ARENA_MAX_DPS;
     const num = (v) => (Number.isFinite(v) ? v : 0);
-    const dealt = Math.min(cap, Math.max(cur.dealt, num(s.dealt)));
-    const self = Math.min(ARENA_MAX_HP * 2, Math.max(cur.self, num(s.self)));
-    cur.dealt = dealt; cur.self = self; cur.seq++;
+    cur.dealt = Math.min(dealtCap(f.bound, now - f.startsAt), Math.max(cur.dealt, num(s.dealt)));
+    cur.self = Math.min(ARENA_MAX_HP * 2, Math.max(cur.self, num(s.self)));
+    cur.seq++;
+    f.wpm[st.idx] = Math.max(0, Math.min(ARENA_MAX_WPM, num(s.wpm)));
     const other = f.players[st.idx === 0 ? 1 : 0];
-    send(other.ws, {
-      t: "f.opp",
-      s: {
-        dealt, self, seq: cur.seq,
-        combo: Math.max(0, Math.min(9999, Math.round(num(s.combo)))),
-        wpm: Math.max(0, Math.min(MAX_WPM, Math.round(num(s.wpm)))),
-        acc: Math.max(0, Math.min(100, num(s.acc))),
-        act: ARENA_ACTS.has(s.act) ? s.act : null,
-        heavy: s.heavy === true,
-      },
-    });
-    const hpMe = fightHp(f, st.idx);
-    const hpOther = fightHp(f, st.idx === 0 ? 1 : 0);
-    if (hpOther <= 0) fightEnd(f, st.idx, "ko");
-    else if (hpMe <= 0) fightEnd(f, st.idx === 0 ? 1 : 0, "ko");
+    if (other.ws) {
+      send(other.ws, {
+        t: "f.opp",
+        s: {
+          dealt: cur.dealt, self: cur.self, seq: cur.seq,
+          combo: Math.max(0, Math.min(9999, Math.round(num(s.combo)))),
+          wpm: Math.round(f.wpm[st.idx]),
+          acc: Math.max(0, Math.min(100, num(s.acc))),
+          act: ARENA_ACTS.has(s.act) ? s.act : null,
+          heavy: s.heavy === true,
+        },
+      });
+    }
+    fightCheckKo(f, st.idx);
     return true;
   }
   if (m.t === "bye" && st.arena) {
@@ -398,7 +676,7 @@ function arenaClose(st) {
 // Protocol (JSON):
 //   c->s {t:"tt.create", v, code, profile, stats, sport} | {t:"tt.join", v, code, profile, stats}
 //   c->s {t:"tt.switch"} | {t:"tt.swap", team} | {t:"tt.cpu", team, tier} | {t:"tt.kick", id}
-//   c->s {t:"tt.sport", sport} | {t:"tt.start", words[]} | {t:"tt.state", s} | {t:"tt.forfeit"} | {t:"bye"}
+//   c->s {t:"tt.sport", sport} | {t:"tt.start"} | {t:"tt.state", s} | {t:"tt.forfeit"} | {t:"bye"}
 //   s->c {t:"tt.room", code, you, host, phase, sport, teams:[[m|null,m|null],[…]], results}
 //   s->c {t:"tt.bout", bout, fighters:[id,id], words, startsIn}
 //   s->c {t:"tt.f", bout, side, s} | {t:"tt.boutOver", bout, winner, reason, hp, dealt, match?}
@@ -407,6 +685,7 @@ const TT_ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 const TT_FIRST_MS = 6500; // bout intro + 3-2-1 before bout 1
 const TT_GAP_MS = 6500; // the K.O. + bout result card between bouts
 const TT_NEXT_MS = 6500; // intro + 3-2-1 before bout 2
+const TT_MATCH_WORDS = 300; // bout 2 starts 120 words in
 const TT_TIERS = {
   rookie: { wpm: 28, acc: 0.9 },
   brawler: { wpm: 45, acc: 0.93 },
@@ -414,11 +693,13 @@ const TT_TIERS = {
   champion: { wpm: 82, acc: 0.965 },
   legend: { wpm: 105, acc: 0.975 },
 };
+const ttTier = (id) => (typeof id === "string" && Object.hasOwn(TT_TIERS, id) ? TT_TIERS[id] : TT_TIERS.brawler);
 const TT_BOT_NAMES = [
   "Inkblot", "Scribbles", "Doodlebug", "Smudge", "Eraser Ed", "Graphite Gus", "Margin Max", "Crosshatch",
   "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam", "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
 ];
 const TT_COLORS = ["#e63946", "#1d4ed8", "#15803d", "#ea580c", "#7e22ce", "#1f2937"];
+// Same order as FIGHT_STYLES in src/arena/game/rules.ts (house fighters index into it).
 const TT_STYLES = ["boxer", "kicker", "brawler", "ninja", "heavy"];
 const teamRooms = new Map(); // CODE -> room
 let ttSeq = 0;
@@ -503,7 +784,8 @@ function ttSlot(room, id) {
 }
 
 function ttMakeCpu(room, tierId) {
-  const tier = TT_TIERS[tierId] ? tierId : "brawler";
+  // Object.hasOwn: "toString" / "constructor" must not count as tiers.
+  const tier = typeof tierId === "string" && Object.hasOwn(TT_TIERS, tierId) ? tierId : "brawler";
   const used = new Set([...room.members.values()].map((m) => m.profile.name));
   const free = TT_BOT_NAMES.filter((n) => !used.has(n));
   const name = (free.length ? free : TT_BOT_NAMES)[Math.floor(Math.random() * (free.length || TT_BOT_NAMES.length))];
@@ -544,11 +826,13 @@ function ttStartBout(room, idx, preMs) {
   // Bout 2 starts further into the word list so nobody retypes bout 1.
   const words = idx === 0 ? room.words : [...room.words.slice(120), ...room.words.slice(0, 120)];
   const f = {
-    idx, ids, words, startsAt: now + preMs, over: false, timer: null, tick: null,
+    idx, ids, words, bound: damageBound(words), startsAt: now + preMs, over: false, timer: null, tick: null,
     state: [{ dealt: 0, self: 0, seq: 0 }, { dealt: 0, self: 0, seq: 0 }],
     bots: ids.map((id) => {
       const m = room.members.get(id);
-      return m && !m.ws ? ttBot(words, TT_TIERS[m.cpu]?.wpm ?? 45, TT_TIERS[m.cpu]?.acc ?? 0.93, m.profile.style, now + preMs) : null;
+      if (!m || m.ws) return null;
+      const tier = ttTier(m.cpu);
+      return ttBot(words, tier.wpm, tier.acc, m.profile.style, now + preMs);
     }),
   };
   f.timer = setTimeout(() => ttDecide(room, f), preMs + ARENA_ROUND_MS + 1200);
@@ -656,9 +940,11 @@ function handleTagTeam(ws, m, st) {
     if (st.team || st.fight || mmQueue.includes(st)) return true;
     const code = typeof m.code === "string" ? m.code.toUpperCase() : "";
     if (!/^[A-Z0-9]{4,8}$/.test(code)) { send(ws, { t: "reject", reason: "Bad room code" }); return true; }
+    const clientId = cleanStr(m.clientId, 64);
+    const pid = clientId.length >= 8 ? pidOf(clientId) : null;
     const me = {
       id: `p${++ttSeq}`, ws, cpu: null,
-      profile: arenaProfile(m.profile), stats: arenaStats(m.stats),
+      profile: arenaProfile(m.profile), stats: publicStatsFor(pid, arenaStats(m.stats)),
     };
     let room = teamRooms.get(code);
     if (m.t === "tt.create") {
@@ -670,6 +956,7 @@ function handleTagTeam(ws, m, st) {
         fight: null, results: [], createdAt: Date.now(), gapTimer: null,
       };
       teamRooms.set(code, room);
+      stats.count("tagTeamRooms");
     } else {
       if (!room) { send(ws, { t: "reject", reason: "Team room not found — the host may have left" }); return true; }
       if (room.phase !== "lobby") { send(ws, { t: "reject", reason: "That tag team match has already started" }); return true; }
@@ -690,6 +977,7 @@ function handleTagTeam(ws, m, st) {
       room.members.set(me.id, me);
       room.teams[at[0]][at[1]] = me.id;
     }
+    if (pid) stats.arenaPlayer(pid);
     st.team = room;
     st.tid = me.id;
     st.ws = ws;
@@ -725,7 +1013,7 @@ function handleTagTeam(ws, m, st) {
     const t = m.team === 1 ? 1 : 0;
     const s = room.teams[t].indexOf(null);
     if (!lobby || !isHost || s < 0) return true;
-    room.teams[t][s] = ttMakeCpu(room, String(m.tier)).id;
+    room.teams[t][s] = ttMakeCpu(room, m.tier).id;
     ttBroadcastRoom(room);
   } else if (m.t === "tt.kick") {
     const target = room.members.get(String(m.id));
@@ -740,12 +1028,12 @@ function handleTagTeam(ws, m, st) {
     ttBroadcastRoom(room);
   } else if (m.t === "tt.start") {
     if (!lobby || !isHost || room.teams.some((t) => t.some((id) => !id))) return true;
-    const words = arenaWords(m.words);
-    if (!words || words.length < 240) { send(ws, { t: "reject", reason: "Bad word list" }); return true; }
+    // The server picks the match's words (the host's `words`, if sent, are ignored).
     clearTimeout(room.gapTimer);
-    room.words = words;
+    room.words = serverFightWords(TT_MATCH_WORDS);
     room.results = [];
     room.phase = "match";
+    stats.count("tagTeamMatches");
     ttBroadcastRoom(room);
     ttStartBout(room, 0, TT_FIRST_MS);
   } else if (m.t === "tt.state") {
@@ -753,12 +1041,11 @@ function handleTagTeam(ws, m, st) {
     const side = f ? f.ids.indexOf(me.id) : -1;
     if (!f || f.over || side < 0) return true;
     const now = Date.now();
-    if (now < f.startsAt - 500) return true;
+    if (now < f.startsAt) return true;
     const s = m.s && typeof m.s === "object" ? m.s : {};
     const cur = f.state[side];
     const num = (v) => (Number.isFinite(v) ? v : 0);
-    const cap = (Math.max(0, (now - f.startsAt) / 1000) + 1) * ARENA_MAX_DPS;
-    cur.dealt = Math.min(cap, Math.max(cur.dealt, num(s.dealt)));
+    cur.dealt = Math.min(dealtCap(f.bound, now - f.startsAt), Math.max(cur.dealt, num(s.dealt)));
     cur.self = Math.min(ARENA_MAX_HP * 2, Math.max(cur.self, num(s.self)));
     cur.seq++;
     ttSendAll(room, {
@@ -766,7 +1053,7 @@ function handleTagTeam(ws, m, st) {
       s: {
         dealt: cur.dealt, self: cur.self, seq: cur.seq,
         combo: Math.max(0, Math.min(9999, Math.round(num(s.combo)))),
-        wpm: Math.max(0, Math.min(MAX_WPM, Math.round(num(s.wpm)))),
+        wpm: Math.max(0, Math.min(ARENA_MAX_WPM, Math.round(num(s.wpm)))),
         acc: Math.max(0, Math.min(100, num(s.acc))),
         act: ARENA_ACTS.has(s.act) ? s.act : null,
         heavy: s.heavy === true,
@@ -816,7 +1103,7 @@ function sanitizeMode(m) {
 
 function sanitizeWords(w) {
   if (!Array.isArray(w)) return null;
-  const out = w.filter((x) => typeof x === "string").map((x) => x.slice(0, 40)).slice(0, 150);
+  const out = w.filter((x) => typeof x === "string" && x.length > 0).map((x) => x.slice(0, 40)).slice(0, RACE_MAX_WORDS);
   return out.length >= 5 ? out : null;
 }
 
@@ -824,12 +1111,31 @@ function sanitizeLimit(n) {
   return [2, 4, 8, 16, 32].includes(n) ? n : 8;
 }
 
+/** cum[k] = characters needed to type the first k words with their spaces. */
+function prefixChars(words) {
+  const cum = new Float64Array(words.length + 1);
+  for (let i = 0; i < words.length; i++) cum[i + 1] = cum[i] + words[i].length + 1;
+  return cum;
+}
+
+/** Most whole words a typist at MAX_WPM could have finished `sinceMs` after the start. */
+function maxWordsTyped(room, sinceMs) {
+  // +1 char: the last word of a words race finishes without a trailing space.
+  const allowed = (Math.max(0, sinceMs) / 1000 + 1) * RACE_MAX_CPS + 1;
+  let lo = 0, hi = room.words.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (room.cum[mid] <= allowed) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+
 function rosterOf(room) {
   return [...room.players.values()];
 }
 
 function send(ws, msg) {
-  if (ws.readyState === 1) {
+  if (ws && ws.readyState === 1) {
     try {
       ws.send(JSON.stringify(msg));
     } catch {
@@ -896,12 +1202,91 @@ setInterval(() => {
   }
 }, 30_000).unref?.();
 
+// ── Live numbers (health check + stats dashboard) ───────────────────
+function liveSnapshot() {
+  let racers = 0;
+  for (const r of rooms.values()) racers += r.players.size;
+  let fights = 0, cpuFights = 0;
+  for (const f of activeFights) { if (f.cpu) cpuFights++; else fights++; }
+  let teamPlayers = 0;
+  for (const r of teamRooms.values()) teamPlayers += ttHumans(r).length;
+  return {
+    connections: wss.clients.size, raceRooms: rooms.size, racers, searching: mmQueue.length,
+    fights, cpuFights, teamRooms: teamRooms.size, teamPlayers, leaderboardPlayers: lb.size,
+  };
+}
+
+// ── Stats dashboard (/admin) + collection beacon (/v) ────────────────
+let adminFiles = null;
+try {
+  adminFiles = {
+    html: readFileSync(join(HERE, "admin", "index.html")),
+    js: readFileSync(join(HERE, "admin", "admin.js")),
+  };
+} catch { /* dashboard files missing: /admin answers 404 */ }
+
+const ADMIN_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
+function handleVisit(req, res) {
+  const cors = { "access-control-allow-origin": "*", "access-control-allow-methods": "POST, OPTIONS", "access-control-allow-headers": "content-type", "cache-control": "no-store" };
+  if (req.method === "OPTIONS") { res.writeHead(204, cors); res.end(); return; }
+  if (req.method !== "POST") { res.writeHead(405, cors); res.end(); return; }
+  const ip = clientIp(req);
+  if (!visitRate.ok(ip)) { res.writeHead(204, cors); res.end(); return; }
+  readBody(req, res, 512, (body) => {
+    let m = {};
+    try { m = JSON.parse(body) || {}; } catch { /* count it anyway */ }
+    const referrer = typeof m.r === "string" && /^[a-z0-9.-]{1,80}$/i.test(m.r) ? m.r.toLowerCase().replace(/^www\./, "") : "";
+    stats.visit({
+      ip, ua: String(req.headers["user-agent"] || "").slice(0, 300), country: clientCountry(req),
+      route: typeof m.p === "string" ? m.p : "other", referrer, isNew: m.n === 1,
+    });
+    res.writeHead(204, cors);
+    res.end();
+  });
+}
+
+function handleStats(req, res) {
+  const json = (code, body) => { res.writeHead(code, { "content-type": "application/json; charset=utf-8", ...ADMIN_HEADERS }); res.end(JSON.stringify(body)); };
+  if (!STATS_TOKEN) { json(404, { error: "stats disabled: set STATS_TOKEN on the relay" }); return; }
+  const ip = clientIp(req);
+  if (statsAuthFails.count(ip) >= 10) { json(429, { error: "too many attempts — wait a minute" }); return; }
+  const auth = String(req.headers.authorization || "");
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!token || !safeEqual(token, STATS_TOKEN)) { statsAuthFails.ok(ip); json(401, { error: "bad token" }); return; }
+  json(200, stats.snapshot(liveSnapshot()));
+}
+
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
 const httpServer = createServer((req, res) => {
-  const url = new URL(req.url || "/", "http://localhost");
+  const url = parseUrl(req);
+  if (!url) {
+    res.writeHead(400, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", connection: "close" });
+    res.end("bad request");
+    return;
+  }
   const pathname = url.pathname;
-  if (pathname.startsWith("/lb")) {
+  if (pathname === "/lb" || pathname.startsWith("/lb/")) {
     handleLeaderboard(req, res, url);
+    return;
+  }
+  if (pathname === "/v") { handleVisit(req, res); return; }
+  if (req.method === "GET" && pathname === "/stats") { handleStats(req, res); return; }
+  if (req.method === "GET" && (pathname === "/admin" || pathname === "/admin/" || pathname === "/admin.js")) {
+    if (!STATS_TOKEN || !adminFiles) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      res.end(STATS_TOKEN ? "dashboard files missing" : "dashboard disabled: set STATS_TOKEN on the relay");
+      return;
+    }
+    const isJs = pathname === "/admin.js";
+    res.writeHead(200, { "content-type": isJs ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8", ...ADMIN_HEADERS });
+    res.end(isJs ? adminFiles.js : adminFiles.html);
     return;
   }
   if (req.method === "GET" && pathname === "/healthz") {
@@ -913,25 +1298,22 @@ const httpServer = createServer((req, res) => {
   res.end("not found");
 });
 
+function refuseUpgrade(socket, status) {
+  try { socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); } catch {}
+  socket.destroy();
+}
+
 httpServer.on("upgrade", (req, socket, head) => {
-  const pathname = new URL(req.url || "/", "http://localhost").pathname;
-  if (pathname !== "/" && pathname !== "/ws") {
-    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
+  socket.on("error", () => {});
+  const url = parseUrl(req);
+  if (!url) { refuseUpgrade(socket, "400 Bad Request"); return; }
+  if (url.pathname !== "/" && url.pathname !== "/ws") { refuseUpgrade(socket, "404 Not Found"); return; }
   const origin = String(req.headers.origin || "");
-  if (ALLOWED_ORIGINS.length && !ALLOWED_ORIGINS.includes(origin)) {
-    socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
+  if (ALLOWED_ORIGINS.length && !ALLOWED_ORIGINS.includes(origin)) { refuseUpgrade(socket, "403 Forbidden"); return; }
+  // Refuse before the handshake: a full server shouldn't spend a WebSocket on a reject.
+  if (wss.clients.size >= MAX_CONNECTIONS) { refuseUpgrade(socket, "503 Service Unavailable"); return; }
   const ip = clientIp(req);
-  if ((connsByIp.get(ip) || 0) >= MAX_CONN_PER_IP) {
-    socket.write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n");
-    socket.destroy();
-    return;
-  }
+  if ((connsByIp.get(ip) || 0) >= MAX_CONN_PER_IP) { refuseUpgrade(socket, "429 Too Many Requests"); return; }
   wss.handleUpgrade(req, socket, head, (ws) => {
     ws.ip = ip;
     connsByIp.set(ip, (connsByIp.get(ip) || 0) + 1);
@@ -943,22 +1325,21 @@ httpServer.on("upgrade", (req, socket, head) => {
   });
 });
 
-wss.on("connection", (ws) => {
-  if (wss.clients.size > MAX_CONNECTIONS) {
-    send(ws, { t: "reject", reason: "Race service is at capacity — try again shortly" });
-    ws.close(1013, "Race service at capacity");
-    return;
-  }
+wss.on("connection", (ws, req) => {
   ws.isAlive = true;
   ws.on("pong", () => {
     ws.isAlive = true;
   });
+  stats.connection(ws.ip, String(req?.headers?.["user-agent"] || "").slice(0, 300), wss.clients.size);
   let roomCode = null;
   let clientId = null;
   let welcomed = false;
   const arenaState = { ws, fight: null, idx: 0, arena: false };
   let msgWindow = Date.now();
   let msgCount = 0;
+
+  const passBlocked = (code) =>
+    passFailRoom.count(`${ws.ip}|${code}`) >= PASS_FAILS_PER_ROOM || passFailIp.count(ws.ip) >= PASS_FAILS_PER_IP;
 
   ws.on("message", (buf) => {
     // Flood guard: an honest client sends a few messages per second.
@@ -976,6 +1357,9 @@ wss.on("connection", (ws) => {
     }
     if (!m || typeof m.t !== "string") return;
     if (!welcomed && handleArena(ws, m, arenaState)) return;
+    // One socket, one mode: an arena / tag team connection never turns into
+    // a race connection (it would strand its fight or team room).
+    if (arenaState.arena) return;
 
     // ── lobby ──────────────────────────────────────────────
     if (!welcomed) {
@@ -1014,6 +1398,7 @@ wss.on("connection", (ws) => {
         const room = {
           code,
           words,
+          cum: prefixChars(words),
           limit,
           passcode,
           mode,
@@ -1030,6 +1415,7 @@ wss.on("connection", (ws) => {
         rooms.set(code, room);
         roomCode = code;
         welcomed = true;
+        stats.count("raceRoomsCreated");
         send(ws, {
           t: "welcome",
           youId: clientId,
@@ -1039,6 +1425,7 @@ wss.on("connection", (ws) => {
           isPrivate: !!passcode,
           mode,
           startsAt: null,
+          startsIn: null,
         });
         return;
       }
@@ -1050,13 +1437,20 @@ wss.on("connection", (ws) => {
           ws.close();
           return;
         }
+        if (room.passcode && passBlocked(code)) {
+          send(ws, { t: "reject", reason: "Too many wrong passcodes — try again in a few minutes" });
+          ws.close();
+          return;
+        }
         if (room.players.size >= room.limit) {
           send(ws, { t: "reject", reason: `Room is full (${room.players.size}/${room.limit})` });
           ws.close();
           return;
         }
         const pass = typeof m.passcode === "string" ? m.passcode.slice(0, 64) : "";
-        if (room.passcode && pass !== room.passcode) {
+        if (room.passcode && !safeEqual(pass, room.passcode)) {
+          passFailRoom.ok(`${ws.ip}|${code}`);
+          passFailIp.ok(ws.ip);
           send(ws, { t: "reject", reason: "Wrong passcode" });
           ws.close();
           return;
@@ -1066,12 +1460,9 @@ wss.on("connection", (ws) => {
         const me = { id: clientId, name: sanitizeName(m.name), progress: 0, wpm: 0, finished: false };
         room.players.set(clientId, me);
         room.sockets.set(clientId, ws);
-        if (room.players.size === 0) {
-          room.hostId = clientId;
-          room.startsAt = null;
-        }
         roomCode = code;
         welcomed = true;
+        stats.count("raceJoins");
         send(ws, {
           t: "welcome",
           youId: clientId,
@@ -1081,6 +1472,7 @@ wss.on("connection", (ws) => {
           isPrivate: !!room.passcode,
           mode: room.mode,
           startsAt: room.startsAt,
+          startsIn: room.startsAt == null ? null : room.startsAt - Date.now(),
         });
         emitRoster(room);
         return;
@@ -1094,32 +1486,53 @@ wss.on("connection", (ws) => {
 
     if (m.t === "progress") {
       const now = Date.now();
+      // No race running yet (or a guest trying to finish before the host
+      // starts): progress only counts once the countdown has ended.
+      if (room.startsAt == null || now < room.startsAt) return;
       if (now - (room.lastMsgAt.get(clientId) ?? 0) < MIN_MSG_GAP) return;
       room.lastMsgAt.set(clientId, now);
       const cur = room.players.get(clientId);
       if (!cur || cur.finished) return;
-      const p = Math.max(0, Math.min(100, Math.round(Number(m.p))));
-      const wpm = Math.max(0, Math.min(MAX_WPM, Math.round(Number(m.wpm))));
+      let p = Math.max(0, Math.min(100, Math.round(Number(m.p))));
+      let wpm = Math.max(0, Math.min(MAX_WPM, Math.round(Number(m.wpm))));
       if (!Number.isFinite(p) || !Number.isFinite(wpm)) return;
-      if (Math.abs(p - cur.progress) > MAX_PROGRESS_JUMP && !(m.finished && p >= 99)) return;
-      cur.progress = m.finished ? 100 : p;
+      // Plausibility: nobody types faster than MAX_WPM, so progress (and the
+      // WPM it implies) can't run ahead of the clock. Clamp instead of
+      // rejecting so a borderline honest update still moves the bar.
+      const since = now - room.startsAt;
+      const total = room.words.length;
+      const reachable = maxWordsTyped(room, since);
+      p = Math.min(p, Math.min(100, Math.ceil(((reachable + 1) / total) * 100)));
+      const wordsDone = Math.min(total, Math.floor((p / 100) * total) + 1);
+      const wpmMax = room.cum[wordsDone] / 5 / (Math.max(since, 2000) / 60000);
+      wpm = Math.min(wpm, Math.ceil(wpmMax * 1.15) + 5);
+      let finished = m.finished === true;
+      if (finished) {
+        const ranOut = reachable >= total;
+        finished = room.mode.kind === "time"
+          ? ranOut || since >= room.mode.seconds * 1000 - 1500
+          : ranOut;
+      }
+      // Time races keep partial progress so standings reflect words typed.
+      cur.progress = finished && room.mode.kind === "words" ? 100 : p;
       cur.wpm = wpm;
-      if (m.finished) {
+      if (finished) {
         cur.finished = true;
-        cur.finishedAt = Number.isFinite(m.finishedAt) ? m.finishedAt : now;
+        cur.finishedAt = now; // server time: comparable across every player
       }
       emitRoster(room);
-      if (m.finished) checkAllDone(room);
+      if (finished) checkAllDone(room);
     } else if (m.t === "start") {
       if (room.hostId !== clientId) return; // guests can't start
-      room.startsAt = Date.now() + 3200;
+      room.startsAt = Date.now() + START_DELAY_MS;
       for (const pl of room.players.values()) {
         pl.progress = 0;
         pl.wpm = 0;
         pl.finished = false;
         delete pl.finishedAt;
       }
-      broadcast(room, { t: "countdown", startsAt: room.startsAt });
+      stats.count("racesStarted");
+      broadcast(room, { t: "countdown", startsAt: room.startsAt, startsIn: START_DELAY_MS });
       emitRoster(room);
     } else if (m.t === "ping") {
       send(ws, { t: "pong", now: m.now });
@@ -1136,13 +1549,7 @@ wss.on("connection", (ws) => {
     arenaClose(arenaState);
     if (roomCode && clientId) {
       const room = rooms.get(roomCode);
-      if (room && room.players.has(clientId)) {
-        const wasHost = room.hostId === clientId;
-        detachClient(room, roomCode, clientId);
-        // If the host vanished and nobody remains, the empty-room TTL cleans up.
-        // If guests remain they were already told about migration via hostMigrated.
-        void wasHost;
-      }
+      if (room && room.players.has(clientId)) detachClient(room, roomCode, clientId);
     }
   });
 
@@ -1164,10 +1571,24 @@ setInterval(() => {
   }
 }, HEARTBEAT_MS).unref?.();
 
+// Save analytics + leaderboard on a clean shutdown (deploys, restarts).
+let shuttingDown = false;
+async function shutdown(sig) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[race-server] ${sig}: saving and exiting`);
+  await Promise.allSettled([stats.flush(), lbDirty ? saveLb(() => [...lb.values()]) : null]);
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
+
 httpServer.listen(PORT, () => {
   const address = httpServer.address();
   const port = typeof address === "object" && address ? address.port : PORT;
-  console.log(`[race-server] listening on :${port} — ${rooms.size} rooms`);
+  console.log(`[race-server] listening on :${port} — ${rooms.size} rooms, ${lb.size} leaderboard players`);
+  console.log(`[race-server] client IPs from: ${TRUST_PROXY === "none" ? "TCP peer (TRUST_PROXY=none)" : `${TRUST_PROXY} proxy headers`}`);
+  if (!ALLOWED_ORIGINS.length) console.warn("[race-server] ALLOWED_ORIGINS is not set: any website can open WebSockets to this relay");
+  console.log(`[race-server] stats dashboard: ${STATS_TOKEN ? `http://localhost:${port}/admin` : "off (set STATS_TOKEN to enable /admin)"}`);
   console.log(`[race-server] health: http://localhost:${port}/healthz`);
-  console.log(`[race-server] frontend: VITE_RACE_WS_URL=ws://localhost:${port} npm run dev`);
 });

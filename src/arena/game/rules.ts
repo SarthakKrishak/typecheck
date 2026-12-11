@@ -19,15 +19,16 @@ export const isStyle = (v: unknown): v is FightStyle => (FIGHT_STYLES as readonl
 /* ── Sports ──────────────────────────────────────────────────────────
    Every sport uses the same damage rules (so mixed matchmaking is fair);
    they differ in venue, gear, animations, shouts and sounds. */
-export type Sport = "boxing" | "kungfu" | "fencing";
+export type Sport = "boxing" | "kungfu" | "fencing" | "archery";
 
 export const SPORTS: { id: Sport; label: string; venue: string; blurb: string }[] = [
   { id: "boxing", label: "Boxing", venue: "the ring", blurb: "Gloves up. Jabs, hooks and uppercuts between the ropes." },
   { id: "kungfu", label: "Kung Fu", venue: "the dojo", blurb: "Bare fists, palm strikes and flying kicks on the mat." },
   { id: "fencing", label: "Fencing", venue: "the piste", blurb: "Steel and footwork: thrust, lunge and flèche for the touch." },
+  { id: "archery", label: "Archery", venue: "the range", blurb: "Bows drawn across the lane: snap shots, sky lobs and triple volleys." },
 ];
 
-export const isSport = (v: unknown): v is Sport => v === "boxing" || v === "kungfu" || v === "fencing";
+export const isSport = (v: unknown): v is Sport => v === "boxing" || v === "kungfu" || v === "fencing" || v === "archery";
 
 /** Comic shouts per sport and move. */
 export const SPORT_SHOUTS: Record<Sport, Record<AttackKind, string[]>> = {
@@ -42,6 +43,10 @@ export const SPORT_SHOUTS: Record<Sport, Record<AttackKind, string[]>> = {
   fencing: {
     jab: ["TOUCHÉ!", "TIC!", "HIT!"], cross: ["TOUCHÉ!", "RIPOSTE!", "TING!"], hook: ["PARRY!", "CLANG!", "SWISH!"],
     kick: ["LUNGE!", "TOUCHÉ!", "ZING!"], uppercut: ["PRISE!", "TOUCHÉ!", "SHING!"], special: ["FLÈCHE!", "EN GARDE!", "C'EST LA!"],
+  },
+  archery: {
+    jab: ["THWIP!", "ZIP!", "TOK!"], cross: ["TWANG!", "THUNK!", "WHAM!"], hook: ["LOB!", "PLINK!", "INCOMING!"],
+    kick: ["THWACK!", "STEADY!", "ZING!"], uppercut: ["SKY SHOT!", "WHIZZ!", "FWIP!"], special: ["VOLLEY!", "BULLSEYE!", "TRIPLE!"],
   },
 };
 export type Side = "L" | "R";

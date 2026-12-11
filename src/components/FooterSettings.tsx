@@ -157,8 +157,9 @@ export function FooterSettings() {
                 </label>
                 <button
                   onClick={() => {
+                    // Preview turns this sound on (and the master if needed).
                     if (!s.soundOnClick) s.toggle("soundOnClick");
-                    if (!s.soundKeys && s.soundOnClick) s.toggle("soundKeys");
+                    if (!s.soundKeys) s.toggle("soundKeys");
                     playMechanical(true);
                   }}
                   className="h-6 px-2.5 rounded-md text-[11px] font-medium border"
@@ -174,8 +175,9 @@ export function FooterSettings() {
                 </label>
                 <button
                   onClick={() => {
+                    // Preview turns this sound on (and the master if needed).
                     if (!s.soundOnClick) s.toggle("soundOnClick");
-                    if (!s.soundWords && s.soundOnClick) s.toggle("soundWords");
+                    if (!s.soundWords) s.toggle("soundWords");
                     playCorrectWord();
                   }}
                   className="h-6 px-2.5 rounded-md text-[11px] font-medium border"
@@ -267,20 +269,21 @@ export function FooterSettings() {
               <button onClick={() => deck.clear()} className="h-6 px-2.5 rounded-md text-[11px] font-medium border" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-dim)" }}>Clear deck</button>
               <span className="text-[11px] py-1" style={{ color: "var(--text-dim)" }}>Auto-injects when enabled — 30% of next test uses deck words.</span>
             </div>
-            <div className="flex gap-2 mt-2">
-              <input
-                value={manualWord}
-                onChange={(e) => setManualWord(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") addManual(); }}
-                placeholder="Add words manually — e.g. rhythm giraffe"
-                aria-label="Add words to vocabulary deck"
-                className="flex-1 h-7 rounded-md border px-2.5 text-[12px]"
-                style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }}
-              />
-              <button onClick={addManual} disabled={!manualWord.trim()} className="h-7 px-3 rounded-md text-[11px] font-medium border disabled:opacity-50" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>Add</button>
-            </div>
           </>
         )}
+        {/* Always available, including on an empty deck ("add manually below"). */}
+        <div className="flex gap-2 mt-2">
+          <input
+            value={manualWord}
+            onChange={(e) => setManualWord(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") addManual(); }}
+            placeholder="Add words manually — e.g. rhythm giraffe"
+            aria-label="Add words to vocabulary deck"
+            className="flex-1 h-7 rounded-md border px-2.5 text-[12px]"
+            style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }}
+          />
+          <button onClick={addManual} disabled={!manualWord.trim()} className="h-7 px-3 rounded-md text-[11px] font-medium border disabled:opacity-50" style={{ background: "var(--bg-card)", borderColor: "var(--border)", color: "var(--text-strong)" }}>Add</button>
+        </div>
       </div>
 
       <div className="mt-6 text-[11px] leading-relaxed text-center" style={{ color: "var(--text-dim)" }}>

@@ -1,5 +1,7 @@
 import {
+  RACE_MAX_WORDS,
   RACE_PROTO_V,
+  localStartsAt,
   sanitizeMode,
   sanitizeName,
   type NetPlayer,
@@ -27,10 +29,10 @@ export { getRaceWsUrl } from "./raceUrl";
 import { getRaceWsUrl } from "./raceUrl";
 
 type ServerMsg =
-  | { t: "welcome"; youId: string; roster: NetPlayer[]; words: string[]; limit: number; isPrivate: boolean; mode: RaceMode; startsAt: number | null }
+  | { t: "welcome"; youId: string; roster: NetPlayer[]; words: string[]; limit: number; isPrivate: boolean; mode: RaceMode; startsAt: number | null; startsIn?: number | null }
   | { t: "reject"; reason: string }
   | { t: "roster"; players: NetPlayer[] }
-  | { t: "countdown"; startsAt: number }
+  | { t: "countdown"; startsAt: number; startsIn?: number }
   | { t: "allDone" }
   | { t: "hostLeft" }
   | { t: "hostMigrated"; newHostId: string }
@@ -89,7 +91,7 @@ function makeSession(ws: WebSocket, youId: string, isHost: boolean): RaceSession
     via: "ws",
     youId,
     isHost,
-    sendProgress(p, wpm, finished, finishedAt) {
+    sendProgress(p, wpm, finished) {
       if (ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
       if (!finished && now - lastPartial < 200) return; // ~5×/sec partials; finish always sends
@@ -99,8 +101,7 @@ function makeSession(ws: WebSocket, youId: string, isHost: boolean): RaceSession
           t: "progress",
           p: Math.max(0, Math.min(100, Math.round(p))),
           wpm: Math.max(0, Math.min(MAX_WPM, Math.round(wpm))),
-          finished,
-          finishedAt,
+          finished, // the relay stamps finish times with its own clock
         }));
       } catch { /* drop */ }
     },
@@ -162,14 +163,15 @@ function handshake(
           session.youId = m.youId;
           lastSeen = Date.now();
           events.onMode?.("net");
-          events.onWords(m.words.filter((w) => typeof w === "string").slice(0, 150));
+          events.onWords(m.words.filter((w) => typeof w === "string").slice(0, RACE_MAX_WORDS));
           events.onRoomInfo({
             limit: [2, 4, 8, 16, 32].includes(m.limit) ? m.limit : 8,
             isPrivate: !!m.isPrivate,
             mode: sanitizeMode(m.mode),
           } satisfies RoomInfo);
           events.onRoster(m.roster.filter(validPlayer), m.youId);
-          if (m.startsAt) events.onCountdown(m.startsAt);
+          const at = localStartsAt(m.startsAt, m.startsIn);
+          if (at != null) events.onCountdown(at);
           hbTimer = window.setInterval(() => {
             if (dead) return;
             if (Date.now() - lastSeen > DROP_AFTER_MS) {
@@ -189,7 +191,10 @@ function handshake(
       }
       lastSeen = Date.now();
       if (m.t === "roster") events.onRoster(m.players.filter(validPlayer), session.youId);
-      else if (m.t === "countdown") events.onCountdown(m.startsAt);
+      else if (m.t === "countdown") {
+        const at = localStartsAt(m.startsAt, m.startsIn);
+        if (at != null) events.onCountdown(at);
+      }
       else if (m.t === "hostLeft") events.onHostLeft();
       else if (m.t === "hostMigrated") events.onHostMigrated?.(m.newHostId);
       // allDone / pong need no UI action — standings are final via roster.
@@ -207,6 +212,8 @@ function handshake(
         stopHb();
         reject(new Error("ws-closed"));
       } else if (!dead) {
+        // Stop the heartbeat too, or it fires onDisconnected() a second time.
+        stopHb();
         events.onDisconnected();
       }
     };
@@ -237,7 +244,7 @@ export async function hostRoomSocket(opts: {
       code: opts.code.trim().toUpperCase(),
       name: sanitizeName(opts.name),
       clientId: opts.youId,
-      words: opts.words.filter((w) => typeof w === "string").slice(0, 150),
+      words: opts.words.filter((w) => typeof w === "string").slice(0, RACE_MAX_WORDS),
       limit: [2, 4, 8, 16, 32].includes(opts.limit) ? opts.limit : 8,
       passcode: opts.passcode?.trim().slice(0, 64) || "",
       mode: sanitizeMode(opts.mode),

@@ -180,7 +180,13 @@ export default function ArenaApp() {
     try { history.replaceState(null, "", location.pathname + "#lobby"); } catch { /* ignore */ }
   }, []);
 
+  const screenRef = useRef(screen);
+  useEffect(() => { screenRef.current = screen; }, [screen]);
   const goFight = useCallback((skipTo?: number) => {
+    const cur = screenRef.current;
+    // Skipping a server-run CPU's intro: the referee moves its bell up too
+    // (to just before ours), so the bout stays in sync.
+    if (skipTo && cur.id === "versus") cur.bout.ticket.link?.skip?.();
     setScreen((s) => {
       if (s.id !== "versus") return s;
       const bout = skipTo ? { ...s.bout, ticket: { ...s.bout.ticket, startsAt: skipTo } } : s.bout;

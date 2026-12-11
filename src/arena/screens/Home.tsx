@@ -153,13 +153,15 @@ const FAQ = [
   { q: "Do I need to sign up?", a: "No. Your fighter and stats are saved in this browser. Clearing your site data resets them." },
   { q: "How does online matchmaking work?", a: "“Find an opponent” looks for a real player for up to 30 seconds, preferring someone near your trophy count. If nobody shows up, a CPU fighter from your arena steps in, and it's always labelled CPU. You can also skip straight to the CPU." },
   { q: "Can I fight my friends?", a: "Yes. “Challenge a friend” gives you a private link. The bout starts when they open it and accept. Friendly duels don't change trophies, and you can rematch with one click." },
-  { q: "Which sports are there?", a: "Boxing, Kung Fu and Fencing. They look, move and sound different, but the damage rules are identical, so it's always a fair fight." },
+  { q: "Which sports are there?", a: "Boxing, Kung Fu, Fencing and Archery. They look, move and sound different, but the damage rules are identical, so it's always a fair fight." },
   { q: "How is damage calculated?", a: `A clean word deals 1 + 0.35 × its letters. From ${HEAVY_AT} clean words in a row hits become heavy (×1.5), and every ${SPECIAL_EVERY}th is a special (×2.5). A misspelled word costs you ${MISS_SELF_DAMAGE} HP.` },
   { q: "Does it work on a phone?", a: "Yes, with the on-screen keyboard, though a real keyboard is where the K.O.s happen." },
 ];
 
+const SPORT_COLOR: Record<Sport, string> = { boxing: "#e63946", kungfu: "#15803d", fencing: "#1d4ed8", archery: "#ea580c" };
+
 function SportCard({ sport, tilt }: { sport: (typeof SPORTS)[number]; tilt: string }) {
-  const [scene] = useState(() => new ShowcaseScene({ color: sport.id === "boxing" ? "#e63946" : sport.id === "kungfu" ? "#15803d" : "#1d4ed8", facing: 1, style: "brawler", sport: sport.id, width: 300, height: 300 }));
+  const [scene] = useState(() => new ShowcaseScene({ color: SPORT_COLOR[sport.id], facing: 1, style: "brawler", sport: sport.id, width: 300, height: 300 }));
   return (
     <article className={`a-card overflow-hidden ${tilt}`}>
       <div className="bg-[#fff8e1] border-b-[2.5px] border-[var(--ink)]">
@@ -248,8 +250,8 @@ export function Home({ onEnter, onPractice }: { onEnter: () => void; onPractice:
           Your keyboard is <span className="a-scribble text-[var(--red)]">your fist.</span>
         </h1>
         <p className="mt-5 text-xl md:text-2xl max-w-2xl mx-auto a-muted">
-          Every word you type lands a hit. Every typo makes you trip. Out-type real rivals in boxing, kung fu
-          or fencing while a hand-drawn crowd goes wild.
+          Every word you type lands a hit. Every typo makes you trip. Out-type real rivals in boxing, kung fu,
+          fencing or archery while a hand-drawn crowd goes wild.
         </p>
 
         <div className="mt-7 inline-flex gap-2 flex-wrap justify-center" role="tablist" aria-label="Exhibition sport">
@@ -305,7 +307,7 @@ export function Home({ onEnter, onPractice }: { onEnter: () => void; onPractice:
       {/* At a glance */}
       <section className="max-w-5xl mx-auto px-5 mt-20 grid grid-cols-2 md:grid-cols-4 gap-5" aria-label="At a glance">
         {[
-          { n: "3", l: "sports", s: "boxing · kung fu · fencing" },
+          { n: `${SPORTS.length}`, l: "sports", s: "boxing · kung fu · fencing · archery" },
           { n: `${ARENAS.length}`, l: "arenas", s: "climb with trophies" },
           { n: "1v1", l: "live online", s: "or duel a friend" },
           { n: "0", l: "sign-ups", s: "pick a name, fight" },
@@ -322,8 +324,8 @@ export function Home({ onEnter, onPractice }: { onEnter: () => void; onPractice:
       <section id="sports" className="max-w-6xl mx-auto px-5 mt-24 scroll-mt-8">
         <h2 className="a-display text-4xl md:text-5xl text-center">Pick your <span className="a-hl">sport</span></h2>
         <p className="text-center a-muted text-xl mt-3">Same rules, different swagger. Choose in the lobby; online, the venue follows whoever waited longest.</p>
-        <div className="mt-10 grid md:grid-cols-3 gap-8">
-          {SPORTS.map((sp, i) => <SportCard key={sp.id} sport={sp} tilt={i === 1 ? "a-tilt-r" : i === 2 ? "a-tilt-l" : ""} />)}
+        <div className="mt-10 grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          {SPORTS.map((sp, i) => <SportCard key={sp.id} sport={sp} tilt={["", "a-tilt-r", "a-tilt-l", "a-tilt-r"][i % 4]!} />)}
         </div>
       </section>
 

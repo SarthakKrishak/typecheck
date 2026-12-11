@@ -3,6 +3,7 @@ import { useModalBehavior } from "../lib/modal";
 import { useHistoryStore } from "../store/useHistoryStore";
 import { useDailyStore } from "../store/useDailyStore";
 import { useProfileStore } from "../store/useProfileStore";
+import { useBadgeStore } from "../store/useBadgeStore";
 
 // KeyKO Wrapped — exact FIFA FUT card replica
 // Rating = BEST WPM. Tiers: BRONZE <45 | SILVER 45+ | GOLD 65+ | TOTY 85+ | ICON 100+
@@ -28,11 +29,20 @@ export function Wrapped() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
-  // Card name = global profile nickname (single source of truth)
-  const name = useProfileStore((s) => s.name);
+  // Card name = global profile nickname (single source of truth). Edits go
+  // into a local draft (so spaces can be typed: the store trims) and are
+  // saved to the profile when the field loses focus or the card closes.
+  const profileName = useProfileStore((s) => s.name);
   const setName = useProfileStore((s) => s.setName);
+  const [draft, setDraft] = useState<string | null>(null);
+  const name = draft ?? profileName;
+  const commitName = useCallback(() => {
+    if (draft === null) return;
+    if (draft.trim() && draft.trim() !== profileName) setName(draft);
+    setDraft(null);
+  }, [draft, profileName, setName]);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const close = useCallback(() => { commitName(); setOpen(false); }, [commitName]);
   useModalBehavior(open, close, dialogRef);
 
   const draw = useCallback(() => {
@@ -292,7 +302,12 @@ export function Wrapped() {
   useEffect(() => {
     if (!open) return;
     // Viewing the card unlocks the "Card Holder" badge (checked via this key).
-    try { localStorage.setItem("typecraft_card_name", name || "Player"); } catch { /* private mode */ }
+    try {
+      const first = !localStorage.getItem("typecraft_card_name");
+      localStorage.setItem("typecraft_card_name", name || "Player");
+      // Unlock "Card Holder" now rather than after the next finished test.
+      if (first) useBadgeStore.getState().evaluate(useHistoryStore.getState().results, useDailyStore.getState().streak);
+    } catch { /* private mode */ }
     let secondFrame = 0;
     const firstFrame = requestAnimationFrame(() => { secondFrame = requestAnimationFrame(draw); });
     return () => { cancelAnimationFrame(firstFrame); cancelAnimationFrame(secondFrame); };
@@ -310,7 +325,10 @@ export function Wrapped() {
             <div className="px-4 py-3 border-b flex items-center justify-between gap-3" style={{ borderColor: "var(--border)" }}>
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value.slice(0, 12).toUpperCase())}
+                maxLength={24}
+                onChange={(e) => setDraft(e.target.value.slice(0, 24))}
+                onBlur={commitName}
+                onKeyDown={(e) => { if (e.key === "Enter") commitName(); }}
                 placeholder="YOUR NAME"
                 className="w-[140px] h-7 rounded-md border px-2 text-[12px] font-mono uppercase tracking-widest outline-none"
                 style={{ background: "var(--bg-subtle)", borderColor: "var(--border)", color: "var(--text-strong)" }}

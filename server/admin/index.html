@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>KeyKO · usage dashboard</title>
+  <style>
+    .viz-root {
+      color-scheme: light;
+      --page: #f6f6f4;
+      --surface-1: #ffffff;
+      --border: #e4e4e0;
+      --grid: #ececea;
+      --text-primary: #191919;
+      --text-secondary: #666666;
+      --series-1: #257de0;
+      --good: #0aac23;
+      --critical: #dc3c3d;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:where(:not([data-theme="light"])) .viz-root {
+        color-scheme: dark;
+        --page: #111111;
+        --surface-1: #191919;
+        --border: #2c2c2c;
+        --grid: #262626;
+        --text-primary: #efefef;
+        --text-secondary: #9c9c9c;
+        --series-1: #338ced;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .viz-root { background: var(--page); color: var(--text-primary); min-height: 100vh; padding: 24px; }
+    main { max-width: 1180px; margin: 0 auto; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
+    h1 { font-size: 20px; margin: 0; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-secondary); margin: 0 0 12px; font-weight: 600; }
+    .muted { color: var(--text-secondary); }
+    .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .grid { display: grid; gap: 16px; }
+    .tiles { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+    .tile .v { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+    .tile .l { color: var(--text-secondary); font-size: 12px; margin-top: 4px; }
+    .two { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+    .four { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+    section { margin-top: 24px; }
+    .live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin-right: 6px; vertical-align: 1px; }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button, select, input { font: inherit; color: inherit; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    button { cursor: pointer; }
+    button[aria-pressed="true"] { border-color: var(--series-1); }
+    .chart { position: relative; }
+    .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .tooltip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2; }
+    .tooltip b { font-variant-numeric: tabular-nums; }
+    .hbar { display: grid; grid-template-columns: minmax(70px, 34%) 1fr auto; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+    .hbar .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hbar .track { height: 10px; }
+    .hbar .fill { height: 10px; background: var(--series-1); border-radius: 0 4px 4px 0; min-width: 2px; }
+    .hbar .num { font-variant-numeric: tabular-nums; color: var(--text-primary); }
+    table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+    .scroll { overflow: auto; max-height: 420px; }
+    .error { color: var(--critical); }
+    #login { max-width: 420px; margin: 12vh auto 0; }
+    #login form { display: flex; gap: 8px; margin-top: 12px; }
+    #login input { flex: 1; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="viz-root">
+    <main>
+      <div id="login" class="card">
+        <h1>KeyKO usage dashboard</h1>
+        <p class="muted">Enter the relay's <code>STATS_TOKEN</code>. It stays in this tab only (sessionStorage).</p>
+        <form id="login-form">
+          <input id="token" type="password" autocomplete="current-password" placeholder="Stats token" aria-label="Stats token" required />
+          <button type="submit">Open</button>
+        </form>
+        <p id="login-error" class="error" role="alert"></p>
+      </div>
+
+      <div id="app" class="hidden">
+        <header>
+          <div>
+            <h1>KeyKO usage</h1>
+            <div class="muted" id="updated" aria-live="polite"></div>
+          </div>
+          <div class="controls" role="group" aria-label="Date range">
+            <button type="button" data-days="7">7 days</button>
+            <button type="button" data-days="30" aria-pressed="true">30 days</button>
+            <button type="button" data-days="90">90 days</button>
+            <button type="button" id="refresh">Refresh</button>
+            <button type="button" id="logout">Lock</button>
+          </div>
+        </header>
+
+        <section aria-labelledby="h-live">
+          <h2 id="h-live"><span class="live-dot" aria-hidden="true"></span>Right now</h2>
+          <div class="grid tiles" id="live"></div>
+        </section>
+
+        <section aria-labelledby="h-range">
+          <h2 id="h-range">Selected range</h2>
+          <div class="grid tiles" id="range"></div>
+        </section>
+
+        <section class="grid two">
+          <div class="card"><h2>Unique visitors per day</h2><div class="chart" id="c-visitors"></div></div>
+          <div class="card"><h2>Unique players per day (connected to a game)</h2><div class="chart" id="c-players"></div></div>
+          <div class="card"><h2>Ranked bouts per day (vs players + vs server CPU)</h2><div class="chart" id="c-ranked"></div></div>
+          <div class="card"><h2>Races started per day</h2><div class="chart" id="c-races"></div></div>
+        </section>
+
+        <section class="grid four">
+          <div class="card"><h2>Pages</h2><div id="b-routes"></div></div>
+          <div class="card"><h2>Devices</h2><div id="b-devices"></div></div>
+          <div class="card"><h2>Countries</h2><div id="b-countries"></div></div>
+          <div class="card"><h2>Referrers</h2><div id="b-referrers"></div></div>
+        </section>
+
+        <section class="card">
+          <h2>Day by day</h2>
+          <div class="scroll"><table id="table"></table></div>
+          <p class="muted" style="margin-bottom:0">
+            Counts are aggregate and cookie-free. Unique visitors/players are counted per UTC day with a salted hash
+            that rotates daily (no IPs stored). Browsers with Do Not Track / Global Privacy Control and visits blocked
+            by ad blockers aren't counted, so treat these as lower bounds. Countries need the relay behind Cloudflare.
+          </p>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="/admin.js" defer></script>
+</body>
+</html>

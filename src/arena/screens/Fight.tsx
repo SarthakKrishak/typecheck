@@ -8,7 +8,7 @@ import { useArenaStore, type FighterProfile } from "../store/useArenaStore";
 import { submitStats } from "../net/leaderboard";
 import { ArenaProgress, CareerGrid, HpBar, SoundMixer, Stat } from "../components/ui";
 import {
-  crowdAmbience, crowdLevel, sfxBell, sfxCheer, sfxDrum, sfxKeyMiss, sfxKnockdown, sfxPunch, sfxStumble, sfxTouch, sfxWhoosh,
+  crowdAmbience, crowdLevel, sfxArrowHit, sfxBell, sfxBowRelease, sfxCheer, sfxDrum, sfxKeyMiss, sfxKnockdown, sfxPunch, sfxStumble, sfxTouch, sfxWhoosh,
 } from "../lib/sfx";
 
 type Phase = "countdown" | "fight" | "over";
@@ -98,18 +98,21 @@ export function Fight({
 
   /* ── Sound hooks on the scene ───────────────────────────── */
   useEffect(() => {
+    scene.onRelease = ({ heavy, kind }) => sfxBowRelease(heavy || kind === "special");
     scene.onImpact = ({ heavy, ko, kind }) => {
+      const weight = kind === "special" || ko ? "special" : heavy ? "heavy" : "light";
       if (scene.sport === "fencing") sfxTouch(heavy || ko || kind === "special");
-      else sfxPunch(kind === "special" || ko ? "special" : heavy ? "heavy" : "light");
+      else if (scene.sport === "archery") sfxArrowHit(weight);
+      else sfxPunch(weight);
       if (ko) {
         // Body hits the canvas when the fall animation lands (~0.6s).
-        window.setTimeout(sfxKnockdown, 560);
+        timers.current.push(window.setTimeout(sfxKnockdown, 560));
         sfxCheer(1);
       } else if (kind === "special") sfxCheer(0.85);
       else if (heavy) sfxCheer(0.35);
     };
     scene.onStumble = () => sfxStumble();
-    return () => { scene.onImpact = undefined; scene.onStumble = undefined; };
+    return () => { scene.onImpact = undefined; scene.onStumble = undefined; scene.onRelease = undefined; };
   }, [scene]);
 
   /* ── Finish the bout (exactly once) ─────────────────────── */
@@ -146,9 +149,13 @@ export function Fight({
       oppWpm: e.opp.wpm, oppDamage: Math.min(MAX_HP, e.opp.dealt),
       delta: rec.delta, promoted: rec.promoted, demoted: rec.demoted, trophiesAfter: rec.after,
     });
-    link?.close();
+    // Only a forfeit of our own closes the link here (that IS the forfeit).
+    // Any other ending leaves it open: the app shell closes it when we leave
+    // the screen. Closing early would turn a bout the referee hasn't ruled on
+    // yet (local KO / time-up fallback) into a forfeit loss.
+    if (reason === "forfeit" && winner === "R") link?.close();
     // Tag team: the team screen shows its own bout card.
-    if (!tagged) window.setTimeout(() => setShowCard(true), reason === "ko" ? 2300 : 1600);
+    if (!tagged) timers.current.push(window.setTimeout(() => setShowCard(true), reason === "ko" ? 2300 : 1600));
   }, [engine, scene, recordMatch, ranked, opponent, link, spectator, tagged]);
 
   /* ── Networking / CPU wiring ────────────────────────────── */
@@ -211,10 +218,11 @@ export function Fight({
       const elapsed = (n - startsAt) / 1000;
       if (engine.localKo) {
         koAtRef.current ??= n;
-        // CPU bouts end locally; ranked online bouts wait for the referee (with a fallback).
-        const wait = link ? 3500 : 400;
+        // Local CPU bouts end here; refereed bouts wait for the server's
+        // ruling, with a generous fallback in case it never arrives.
+        const wait = link ? 8000 : 400;
         if (n - koAtRef.current > wait) finalize(engine.localKo === "L" ? "R" : "L", "ko");
-      } else if (elapsed >= ROUND_SECONDS + (link ? 4 : 0)) {
+      } else if (elapsed >= ROUND_SECONDS + (link ? 8 : 0)) {
         finalize(engine.leader(), "time");
       }
     }, 50);
@@ -226,11 +234,19 @@ export function Fight({
     if (phase !== "fight" || engine.over) { setTyped(""); return; }
     const word = words[idx % words.length]!;
     if (/\s/.test(val)) {
-      const t = val.trim();
+      const t = val.trim().split(/\s+/)[0] ?? "";
       if (!t) { setTyped(""); return; }
+      // Mobile swipe / IME can deliver "word " in one event: count the
+      // letters that never came through as single keystrokes.
+      for (let i = typed.length; i < t.length; i++) {
+        const okKey = t[i] === word[i];
+        engine.key(okKey);
+        if (!okKey) sfxKeyMiss();
+      }
       const ok = t === word;
       engine.submit(word, t);
-      if (ok) sfxWhoosh();
+      // Archery has its own release sound (the bowstring), so skip the swish.
+      if (ok && sport !== "archery") sfxWhoosh();
       setResults((r) => ({ ...r, [idx]: ok }));
       setIdx((i) => i + 1);
       setTyped("");
@@ -266,7 +282,7 @@ export function Fight({
   const countLabel = toStart > 2400 ? "3" : toStart > 1200 ? "2" : toStart > 0 ? "1" : toStart > -900 ? "FIGHT!" : null;
 
   const forfeit = () => {
-    if (!confirmQuit) { setConfirmQuit(true); window.setTimeout(() => setConfirmQuit(false), 3000); return; }
+    if (!confirmQuit) { setConfirmQuit(true); timers.current.push(window.setTimeout(() => setConfirmQuit(false), 3000)); return; }
     if (tag) {
       // Tell the referee; the team match carries on with the next bout.
       if (!doneRef.current) { tag.onForfeit(); if (phase === "fight") finalize("R", "forfeit"); }

@@ -1,6 +1,10 @@
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { defineConfig } from 'vite'
+import { readFileSync } from 'node:fs'
+
+// The footer's version badge comes from package.json (never hand-edited).
+const APP_VERSION = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version
 
 // https://vite.dev/config/
 // A machine-wide NODE_ENV=development would otherwise make `vite build` ship
@@ -8,7 +12,10 @@ import { defineConfig } from 'vite'
 export default defineConfig(({ command }) => {
   if (command === "build") process.env.NODE_ENV = "production";
   return {
-  define: command === "build" ? { "process.env.NODE_ENV": JSON.stringify("production") } : {},
+  define: {
+    "import.meta.env.VITE_APP_VERSION": JSON.stringify(APP_VERSION),
+    ...(command === "build" ? { "process.env.NODE_ENV": JSON.stringify("production") } : {}),
+  },
   plugins: [
     react(),
     VitePWA({

@@ -9,6 +9,19 @@ import { Peer, type DataConnection } from "peerjs";
    ═══════════════════════════════════════════════════════════════════ */
 
 export const RACE_PROTO_V = 1;
+/** Longest race text (time races need a long runway; the relay allows the same). */
+export const RACE_MAX_WORDS = 400;
+
+/**
+ * A countdown's start on THIS device's clock. Prefer the relative `startsIn`
+ * (ms) the sender measured: device clocks can be seconds apart. Falls back
+ * to the absolute `startsAt` from older hosts/servers.
+ */
+export function localStartsAt(startsAt: unknown, startsIn: unknown): number | null {
+  if (typeof startsIn === "number" && Number.isFinite(startsIn)) return Date.now() + Math.max(-600_000, Math.min(60_000, startsIn));
+  if (typeof startsAt === "number" && Number.isFinite(startsAt) && startsAt > 0) return startsAt;
+  return null;
+}
 const PEER_PREFIX = "typecheck-race-";
 const MAX_NAME = 24;
 const MAX_WPM = 300; // plausibility cap (anti-cheat)
@@ -86,7 +99,8 @@ export interface RaceSession {
   via?: "ws" | "p2p" | "local";
   youId: string;
   isHost: boolean;
-  sendProgress(p: number, wpm: number, finished: boolean, finishedAt?: number): void;
+  /** Finish times are stamped by whoever referees (relay / host), never the sender. */
+  sendProgress(p: number, wpm: number, finished: boolean): void;
   startRace(): void;
   leave(): void;
 }
@@ -95,11 +109,11 @@ export interface RaceSession {
 
 type Msg =
   | { t: "hello"; name: string; passcode: string; v: number }
-  | { t: "welcome"; youId: string; roster: NetPlayer[]; words: string[]; limit: number; isPrivate: boolean; mode: RaceMode; startsAt: number | null }
+  | { t: "welcome"; youId: string; roster: NetPlayer[]; words: string[]; limit: number; isPrivate: boolean; mode: RaceMode; startsAt: number | null; startsIn?: number | null }
   | { t: "reject"; reason: string }
   | { t: "roster"; players: NetPlayer[] }
-  | { t: "countdown"; startsAt: number }
-  | { t: "progress"; p: number; wpm: number; finished: boolean; finishedAt?: number }
+  | { t: "countdown"; startsAt: number; startsIn?: number }
+  | { t: "progress"; p: number; wpm: number; finished: boolean }
   | { t: "bye"; id: string }
   | { t: "ping"; now: number }
   | { t: "allDone" }
@@ -113,10 +127,10 @@ function isValidMsg(d: unknown): d is Msg {
   const str = (v: unknown, max: number) => typeof v === "string" && v.length <= max;
   switch (m.t) {
     case "hello": return str(m.name, 32) && str(m.passcode, 64) && m.v === RACE_PROTO_V;
-    case "welcome": return str(m.youId, 64) && Array.isArray(m.roster) && Array.isArray(m.words) && num(m.limit) && (m.startsAt === null || num(m.startsAt));
+    case "welcome": return str(m.youId, 64) && Array.isArray(m.roster) && Array.isArray(m.words) && num(m.limit) && (m.startsAt === null || num(m.startsAt)) && (m.startsIn == null || num(m.startsIn));
     case "reject": return str(m.reason, 120);
     case "roster": return Array.isArray(m.players) && m.players.length <= 64;
-    case "countdown": return num(m.startsAt);
+    case "countdown": return num(m.startsAt) && (m.startsIn == null || num(m.startsIn));
     case "progress": return num(m.p) && num(m.wpm) && typeof m.finished === "boolean";
     case "bye": return str(m.id, 64);
     case "ping": return num(m.now);
@@ -163,9 +177,11 @@ export async function hostRoom(opts: {
   mode: RaceMode; name: string; youId: string; events: RaceEvents;
 }): Promise<RaceSession> {
   const { code, events } = opts;
-  const words = opts.words.filter((w) => typeof w === "string").slice(0, 150);
+  const words = opts.words.filter((w) => typeof w === "string").slice(0, RACE_MAX_WORDS);
   const limit = [2, 4, 8, 16, 32].includes(opts.limit) ? opts.limit : 8;
   const mode = sanitizeMode(opts.mode);
+  // Time races keep partial progress at the bell so standings reflect words typed.
+  const finishedProgress = (p: number) => (mode.kind === "words" ? 100 : Math.max(0, Math.min(100, Math.round(p))));
   const passcode = opts.passcode?.trim().slice(0, 64) || undefined;
   const peer = await newPeer(peerIdForRoom(code)); // throws unavailable-id on collision
 
@@ -226,7 +242,7 @@ export async function hostRoom(opts: {
           players.set(guestId, p);
           conns.set(guestId, conn);
           lastSeen.set(guestId, Date.now());
-          safeSend(conn, { t: "welcome", youId: guestId, roster: [...players.values()], words, limit, isPrivate: !!passcode, mode, startsAt });
+          safeSend(conn, { t: "welcome", youId: guestId, roster: [...players.values()], words, limit, isPrivate: !!passcode, mode, startsAt, startsIn: startsAt == null ? null : startsAt - Date.now() });
           emitRoster();
           return;
         }
@@ -235,16 +251,20 @@ export async function hostRoom(opts: {
         if (raw.t === "progress") {
           // rate limit + plausibility (anti-cheat)
           const now = Date.now();
+          // Nothing counts before the countdown ends (guests start after us).
+          if (startsAt == null || now < startsAt) return;
           if (now - (lastMsgAt.get(guestId) ?? 0) < MIN_MSG_GAP) return;
           lastMsgAt.set(guestId, now);
           const cur = players.get(guestId);
           if (!cur || cur.finished) return;
           const p = Math.max(0, Math.min(100, Math.round(raw.p)));
           const wpm = Math.max(0, Math.min(MAX_WPM, Math.round(raw.wpm)));
-          if (Math.abs(p - cur.progress) > MAX_PROGRESS_JUMP && !(raw.finished && p >= 99)) return;
-          cur.progress = raw.finished ? 100 : p;
+          // A finish may close a gap (last word), but not leap a whole race.
+          if (Math.abs(p - cur.progress) > MAX_PROGRESS_JUMP && !(raw.finished && Math.abs(p - cur.progress) <= MAX_PROGRESS_JUMP * 2)) return;
+          cur.progress = raw.finished ? finishedProgress(p) : p;
           cur.wpm = wpm;
-          if (raw.finished) { cur.finished = true; cur.finishedAt = Number.isFinite(raw.finishedAt) ? raw.finishedAt as number : now; }
+          // Finish time on the host's clock, comparable across every guest.
+          if (raw.finished) { cur.finished = true; cur.finishedAt = now; }
           markDirty();
           if (raw.finished) { dirty = false; emitRoster(); checkAllDone(); }
         } else if (raw.t === "bye") {
@@ -288,10 +308,11 @@ export async function hostRoom(opts: {
     via: "p2p",
     youId: me.id,
     isHost: true,
-    sendProgress(p, wpm, finished, finishedAt) {
-      me.progress = finished ? 100 : Math.max(0, Math.min(100, Math.round(p)));
+    sendProgress(p, wpm, finished) {
+      if (me.finished) return;
+      me.progress = finished ? finishedProgress(p) : Math.max(0, Math.min(100, Math.round(p)));
       me.wpm = Math.max(0, Math.min(MAX_WPM, Math.round(wpm)));
-      if (finished && !me.finished) { me.finished = true; me.finishedAt = finishedAt ?? Date.now(); }
+      if (finished) { me.finished = true; me.finishedAt = Date.now(); }
       // host roster fan-out is throttled (350ms) except finishes
       if (finished) { dirty = false; emitRoster(); checkAllDone(); }
       else {
@@ -301,10 +322,11 @@ export async function hostRoom(opts: {
       }
     },
     startRace() {
-      startsAt = Date.now() + 3200;
+      const startsIn = 3200;
+      startsAt = Date.now() + startsIn;
       me.progress = 0; me.wpm = 0; me.finished = false; delete me.finishedAt;
       for (const pl of players.values()) if (pl.id !== me.id) { pl.progress = 0; pl.wpm = 0; pl.finished = false; delete pl.finishedAt; }
-      for (const [, c] of conns) safeSend(c, { t: "countdown", startsAt });
+      for (const [, c] of conns) safeSend(c, { t: "countdown", startsAt, startsIn });
       events.onCountdown(startsAt);
       dirty = false; emitRoster();
     },
@@ -339,12 +361,12 @@ export async function joinRoom(opts: {
     via: "p2p",
     youId: self.id, // replaced by host-assigned id on welcome
     isHost: false,
-    sendProgress(p, wpm, finished, finishedAt) {
+    sendProgress(p, wpm, finished) {
       if (!welcomed || dead) return;
       const now = Date.now();
       if (!finished && now - lastPartial < 250) return; // throttle partials; commits/finish always send
       lastPartial = now;
-      safeSend(conn, { t: "progress", p: Math.max(0, Math.min(100, Math.round(p))), wpm: Math.max(0, Math.min(MAX_WPM, Math.round(wpm))), finished, finishedAt });
+      safeSend(conn, { t: "progress", p: Math.max(0, Math.min(100, Math.round(p))), wpm: Math.max(0, Math.min(MAX_WPM, Math.round(wpm))), finished });
     },
     startRace() { /* guests can't start */ },
     leave() {
@@ -371,10 +393,11 @@ export async function joinRoom(opts: {
           session.youId = raw.youId;
           lastHostSeen = Date.now();
           events.onMode?.("net");
-          events.onWords(raw.words.filter((w) => typeof w === "string").slice(0, 150));
+          events.onWords(raw.words.filter((w) => typeof w === "string").slice(0, RACE_MAX_WORDS));
           events.onRoomInfo({ limit: [2, 4, 8, 16, 32].includes(raw.limit) ? raw.limit : 8, isPrivate: !!raw.isPrivate, mode: sanitizeMode(raw.mode) });
           events.onRoster(raw.roster.filter(validPlayer), raw.youId);
-          if (raw.startsAt) events.onCountdown(raw.startsAt);
+          const at = localStartsAt(raw.startsAt, raw.startsIn);
+          if (at != null) events.onCountdown(at);
           hbTimer = window.setInterval(() => {
             if (dead) return;
             if (Date.now() - lastHostSeen > DROP_AFTER_MS) { events.onDisconnected(); session.leave(); return; }
@@ -389,11 +412,17 @@ export async function joinRoom(opts: {
       }
       lastHostSeen = Date.now();
       if (raw.t === "roster") events.onRoster(raw.players.filter(validPlayer), session.youId);
-      else if (raw.t === "countdown") events.onCountdown(raw.startsAt);
+      else if (raw.t === "countdown") {
+        const at = localStartsAt(raw.startsAt, raw.startsIn);
+        if (at != null) events.onCountdown(at);
+      }
       else if (raw.t === "allDone") { /* standings already final via roster — UI derives all-done from it */ }
       else if (raw.t === "hostLeft") events.onHostLeft();
     });
     conn.on("error", () => { if (!welcomed) { cleanup(); reject(new Error("connect-failed")); } });
+    // A host that drops us before the welcome (and before any reject) shouldn't
+    // leave the guest waiting out the full dial timeout.
+    conn.on("close", () => { if (!welcomed) { cleanup(); reject(new Error("The host closed the connection — try again in a moment")); } });
     peer.on("error", (err: Error & { type?: string }) => {
       if (!welcomed) {
         cleanup();
@@ -422,6 +451,12 @@ export function localSession(opts: {
   const others = new Map<string, NetPlayer>();
   let dead = false;
   const emit = () => events.onRoster([me, ...others.values()], me.id);
+  const mode = sanitizeMode(opts.mode);
+  /** A (re)match: everybody back to the start line. */
+  const resetAll = () => {
+    me.progress = 0; me.wpm = 0; me.finished = false; delete me.finishedAt;
+    for (const o of others.values()) { o.progress = 0; o.wpm = 0; o.finished = false; delete o.finishedAt; }
+  };
 
   ch.onmessage = (e) => {
     const d = e.data as { type?: string; payload?: unknown };
@@ -430,6 +465,9 @@ export function localSession(opts: {
     if (p.id === me.id || p.name.length > 32) return;
     if (d.type === "leave") { if (others.delete(p.id)) emit(); return; }
     if (d.type === "countdown" && typeof (p as unknown as { startsAt?: number }).startsAt === "number") {
+      // Same device, same clock: the absolute start time is fine here.
+      resetAll();
+      emit();
       events.onCountdown((p as unknown as { startsAt: number }).startsAt);
       return;
     }
@@ -438,7 +476,7 @@ export function localSession(opts: {
   };
   try { ch.postMessage({ type: "join", payload: me }); } catch {}
   const limit = [2, 4, 8, 16, 32].includes(opts.limit) ? opts.limit : 8;
-  const info = { limit, isPrivate: !!opts.isPrivate, mode: sanitizeMode(opts.mode) };
+  const info = { limit, isPrivate: !!opts.isPrivate, mode };
   events.onMode?.("local");
   events.onWords(opts.words);
   events.onRoomInfo(info);
@@ -450,12 +488,11 @@ export function localSession(opts: {
     via: "local",
     youId: me.id,
     isHost: true, // anyone may start locally
-    sendProgress(p, wpm, finished, finishedAt) {
-      if (dead) return;
-      me.progress = finished ? 100 : Math.max(0, Math.min(100, Math.round(p)));
+    sendProgress(p, wpm, finished) {
+      if (dead || me.finished) return;
+      me.progress = finished && mode.kind === "words" ? 100 : Math.max(0, Math.min(100, Math.round(p)));
       me.wpm = Math.max(0, Math.min(MAX_WPM, Math.round(wpm)));
-      if (finished) me.finished = true;
-      if (finished) me.finishedAt = finishedAt ?? Date.now();
+      if (finished) { me.finished = true; me.finishedAt = Date.now(); }
       const now = Date.now();
       if (!finished && now - lastPartial < 250) { emit(); return; }
       lastPartial = now;
@@ -464,7 +501,9 @@ export function localSession(opts: {
     },
     startRace() {
       const startsAt = Date.now() + 3200;
+      resetAll();
       try { ch.postMessage({ type: "countdown", payload: { ...me, startsAt } as unknown as NetPlayer }); } catch {}
+      emit();
       events.onCountdown(startsAt);
     },
     leave() {

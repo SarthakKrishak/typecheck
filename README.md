@@ -54,7 +54,7 @@ Most typing tests either lock features behind a paywall, flood you with ads, or 
 - **PWA** — installable, works fully offline
 - **Accessibility** — dyslexia-friendly font, high-contrast mode, focus mode, breathing bar
 - **Streamer overlay** — transparent `/overlay` route for OBS
-- **No account** — no login, no email, no cookies, no server
+- **No account** — no login, no email, no cookies; online play goes through a small relay server
 
 ## Quick Start
 
@@ -139,7 +139,20 @@ src/
 
 ## Privacy
 
-KeyKO stores everything in your browser's `localStorage`. There are no cookies, no server calls, no analytics, no account system. Your typing data is yours.
+KeyKO stores your history, settings and career in your browser's `localStorage`. There are no cookies and no account system, and your typed text never leaves your device. Online races and fights use the KeyKO relay server, and the app counts visits with cookie-free, aggregate analytics (Vercel Web Analytics plus the relay's own counters; skipped under Do Not Track / Global Privacy Control). See [SECURITY.md](SECURITY.md) for exactly what is sent where.
+
+## Usage dashboard
+
+Two free, cookie-free views of who is using KeyKO:
+
+1. **Vercel Web Analytics** — visitors, page views, countries, devices, referrers.
+   Enable it once in the Vercel dashboard: *Project → Analytics → Enable*. The
+   Hobby plan includes 50,000 events a month (collection pauses after that until
+   the next month).
+2. **Relay dashboard** — live players online, bouts and races in progress, plus
+   daily visitors, players, ranked bouts (vs players / vs CPU), duels, tag team
+   matches and races, kept for 90 days. Set `STATS_TOKEN` on the relay, then open
+   `https://<your-relay>/admin` and enter the token.
 
 ## Contributing
 

@@ -259,6 +259,42 @@ export function sfxTouch(heavy = false) {
   box.stop(t + 0.1 + len);
 }
 
+/** Archery release: a taut bowstring twang plus the fletching's "ffft". */
+export function sfxBowRelease(heavy = false) {
+  const r = ready("hits"); if (!r) return;
+  const { c, out } = r;
+  const t = c.currentTime + 0.002;
+  const pan = (Math.random() - 0.5) * 0.4;
+  // String: a plucked, pitch-dropping tone with a little body resonance.
+  const f0 = vary(heavy ? 230 : 260, 0.06);
+  tone(c, out, t, { freq: f0, to: f0 * 0.42, glide: 0.07, type: "triangle", peak: heavy ? 0.42 : 0.32, attack: 0.001, decay: 0.09 });
+  tone(c, out, t, { freq: f0 * 2.01, to: f0 * 0.9, glide: 0.05, peak: 0.09, attack: 0.001, decay: 0.05 });
+  // Limb "thock" as the bow returns
+  burst(c, out, t, { color: "brown", type: "lowpass", freq: 600, peak: 0.25, decay: 0.03, pan });
+  // Fletching hiss leaving the bow
+  burst(c, out, t + 0.01, { color: "white", type: "highpass", freq: 3800, sweepTo: 6500, peak: 0.12, attack: 0.004, decay: 0.07, pan });
+}
+
+/** Archery impact: the arrow thuds home; big hits add a bright target chime. */
+export function sfxArrowHit(weight: PunchWeight = "light") {
+  const r = ready("hits"); if (!r) return;
+  const { c, out } = r;
+  const t = c.currentTime + 0.003;
+  const k = weight === "special" ? 1.2 : weight === "heavy" ? 1 : 0.75;
+  // Thunk: a dull, damped body thump with a woody knock
+  tone(c, out, t, { freq: vary(150), to: 70, glide: 0.06, peak: 0.45 * k, decay: 0.07 });
+  burst(c, out, t, { color: "brown", type: "lowpass", freq: vary(480), peak: 0.55 * k, decay: 0.06 });
+  burst(c, out, t, { color: "white", type: "bandpass", freq: vary(1400), q: 2.2, peak: 0.16 * k, decay: 0.02 });
+  // Shaft quiver after it sticks
+  tone(c, out, t + 0.02, { freq: vary(95, 0.05), peak: 0.05 * k, attack: 0.004, decay: 0.16 });
+  if (weight !== "light") {
+    // Target chime: two bright, slightly detuned partials
+    for (const [fr, amp] of [[1760, 0.07], [2637, 0.045], [3520, 0.02]] as const) {
+      tone(c, out, t + 0.015, { freq: fr * (weight === "special" ? 1.12 : 1), peak: amp * k, attack: 0.002, decay: weight === "special" ? 0.4 : 0.22 });
+    }
+  }
+}
+
 /** Air moving past a fast limb. */
 export function sfxWhoosh() {
   const r = ready("hits"); if (!r) return;

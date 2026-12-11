@@ -1,6 +1,6 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
 import { COMMON_WORDS } from "../../data/words";
-import { arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, FIGHT_STYLES, INK_COLORS, isSport, isStyle, type BotTier, type FightStyle, type Sport } from "../game/rules";
+import { ARENAS, arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, FIGHT_STYLES, INK_COLORS, isSport, isStyle, type BotTier, type FightStyle, type Sport } from "../game/rules";
 import { houseFighters } from "./leaderboard";
 import { emptySnapshot, type Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
@@ -17,6 +17,8 @@ export const ARENA_PROTO_V = 1;
 const CONNECT_MS = 8000;
 /** How long a ranked search waits for a real player before a CPU steps in. */
 export const SEARCH_MS = 30000;
+/** How long to wait for the server to set up its CPU before running one locally. */
+const CPU_REPLY_MS = 5000;
 /** How long a private duel waits for the invited friend. */
 export const DUEL_WAIT_MS = 5 * 60 * 1000;
 
@@ -54,7 +56,15 @@ export interface FightLink {
   onLeft?: ((s: Snapshot) => void) | null;
   onOver: ((o: FightOver) => void) | null;
   onDrop: (() => void) | null;
+  /** Server-run CPU bouts: skip the intro (the referee moves the bell up too). */
+  skip?(): void;
   close(): void;
+}
+
+/** A colour that isn't yours, so two fighters never wear the same ink. */
+export function distinctColor(theirs: string, mine: string): string {
+  if (theirs.toLowerCase() !== mine.toLowerCase()) return theirs;
+  return INK_COLORS.find((c) => c.hex.toLowerCase() !== mine.toLowerCase())!.hex;
 }
 
 export type MatchTicket = {
@@ -97,18 +107,34 @@ export function makeArenaBot(me: FighterProfile, trophies: number): Opponent {
   const h = pick(house);
   // Fights a touch under their listed best on average, like a real typist.
   const wpm = Math.max(18, Math.round(h.bestWpm * (0.9 + Math.random() * 0.1)));
-  const color = h.color === me.color ? INK_COLORS.find((c) => c.hex !== me.color)!.hex : h.color;
+  return houseOpponent(me, arena.id, h, wpm, strength.accuracy);
+}
+
+function houseOpponent(me: FighterProfile, arenaId: number, h: ReturnType<typeof houseFighters>[number], wpm: number, accuracy: number): Opponent {
   return {
     name: h.name,
-    color,
+    color: distinctColor(h.color, me.color),
     style: h.style,
     catchphrase: pick(CPU_LINES),
     stats: { played: h.played, wins: h.wins, trophies: h.trophies, bestWpm: h.bestWpm },
     isBot: true,
     tier: closestTier(wpm),
-    bot: { wpm, accuracy: strength.accuracy },
-    cpuArena: arena.name,
+    bot: { wpm, accuracy },
+    cpuArena: (ARENAS[arenaId] ?? ARENAS[0]!).name,
   };
+}
+
+/** The server's ranked CPU: one of the arena's house fighters, at the strength the server chose. */
+function serverCpuOpponent(me: FighterProfile, raw: unknown): Opponent | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const int = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? Math.max(lo, Math.min(hi, Math.round(v))) : lo);
+  const arenaId = int(o.arena, 0, ARENAS.length - 1);
+  const house = houseFighters(arenaId);
+  const h = house[int(o.house, 0, house.length - 1)]!;
+  const wpm = int(o.wpm, 10, 300);
+  const accuracy = typeof o.acc === "number" && Number.isFinite(o.acc) ? Math.max(0.5, Math.min(1, o.acc)) : arenaCpu(arenaId).accuracy;
+  return houseOpponent(me, arenaId, h, wpm, accuracy);
 }
 
 /** Practice CPU of a chosen difficulty tier. */
@@ -130,7 +156,7 @@ export function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
 
 type ServerMsg =
   | { t: "mm.queued" }
-  | { t: "mm.matched"; opponent: { name: string; color: string; style: FightStyle; catchphrase: string; stats: PublicStats }; words: string[]; sport?: string; startsIn: number }
+  | { t: "mm.matched"; opponent: { name: string; color: string; style: FightStyle; catchphrase: string; stats: PublicStats; cpu?: unknown }; words: string[]; sport?: string; startsIn: number }
   | { t: "f.opp"; s: Snapshot }
   | { t: "f.over"; winner: "you" | "opp" | "draw"; reason: "ko" | "time" | "forfeit" }
   | { t: "reject"; reason: string };
@@ -218,12 +244,25 @@ export async function searchMatch(opts: {
     const finish = (fn: () => void) => { if (!done) { done = true; window.clearTimeout(giveUp); fn(); } };
     const send = (m: unknown) => { try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m)); } catch { /* drop */ } };
 
-    const toCpu = (msg: string) => finish(() => {
+    /** Last resort: a CPU simulated on this device (not refereed, no global ranking). */
+    const localCpu = (msg: string) => finish(() => {
+      window.clearTimeout(cpuWait);
       send({ t: "mm.cancel" });
       try { ws.close(); } catch { /* noop */ }
       opts.onStatus(msg);
       resolve(botTicket());
     });
+    // Ranked fallback: ask the server for its arena CPU, so the bout is
+    // refereed (and ranked) like a real one. Older servers ignore mm.cpu,
+    // so after CPU_REPLY_MS we fight a local CPU instead.
+    let cpuWait = 0;
+    const toCpu = (msg: string) => {
+      if (done || cpuWait) return;
+      if (ws.readyState !== WebSocket.OPEN) { localCpu(msg); return; }
+      opts.onStatus(msg);
+      send({ t: "mm.cpu" });
+      cpuWait = window.setTimeout(() => localCpu(msg), CPU_REPLY_MS);
+    };
     const giveUp = duel
       ? window.setTimeout(() => finish(() => {
         send({ t: "mm.cancel" });
@@ -236,17 +275,23 @@ export async function searchMatch(opts: {
     else opts.skip?.addEventListener("abort", () => toCpu("A CPU steps into the ring!"), { once: true });
 
     signal.addEventListener("abort", () => finish(() => {
+      window.clearTimeout(cpuWait);
       send({ t: "mm.cancel" });
       try { ws.close(); } catch { /* noop */ }
       reject(new DOMException("aborted", "AbortError"));
     }), { once: true });
 
+    // `over` once the referee has ruled: after that, closing is just leaving.
+    let over = false;
     const link: FightLink = {
       onOpp: null, onOver: null, onDrop: null,
       send: (s) => send({ t: "f.state", s }),
+      skip: () => send({ t: "f.skip" }),
       close: () => {
         ws.onclose = null;
-        send({ t: "bye" });
+        // Mid-bout, "bye" is how a player forfeits; the referee treats a
+        // dropped socket the same way.
+        if (!over) send({ t: "bye" });
         try { ws.close(); } catch { /* noop */ }
       },
     };
@@ -258,16 +303,19 @@ export async function searchMatch(opts: {
       if (m.t === "mm.queued") opts.onStatus(duel ? "Waiting for your friend to accept…" : "In the queue — waiting for a challenger…");
       else if (m.t === "reject") {
         finish(() => {
+          window.clearTimeout(cpuWait);
           try { ws.close(); } catch { /* noop */ }
           if (duel) reject(new Error("duel-offline")); else resolve(botTicket());
         });
       } else if (m.t === "mm.matched") {
+        window.clearTimeout(cpuWait);
         const o = m.opponent ?? ({} as never);
         const st = (o.stats ?? {}) as Partial<PublicStats>;
         const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0);
-        const opp: Opponent = {
+        const opp: Opponent = serverCpuOpponent(opts.me, o.cpu) ?? {
           name: clean(o.name, 18) || "Challenger",
-          color: /^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1d4ed8",
+          // Two fighters in the same ink would be impossible to tell apart.
+          color: distinctColor(/^#[0-9a-f]{6}$/i.test(String(o.color)) ? String(o.color) : "#1d4ed8", opts.me.color),
           style: isStyle(o.style) ? o.style : "brawler",
           catchphrase: clean(o.catchphrase, 48),
           stats: { played: n(st.played), wins: n(st.wins), trophies: n(st.trophies), bestWpm: n(st.bestWpm) },
@@ -281,12 +329,14 @@ export async function searchMatch(opts: {
         const s = sanitizeSnapshot(m.s);
         if (s) link.onOpp?.(s);
       } else if (m.t === "f.over") {
+        over = true;
         const winner = m.winner === "you" || m.winner === "opp" ? m.winner : "draw";
         const reason = m.reason === "ko" || m.reason === "forfeit" ? m.reason : "time";
         link.onOver?.({ winner, reason });
       }
     };
     ws.onclose = () => {
+      window.clearTimeout(cpuWait);
       if (!done) finish(() => (duel ? reject(new Error("duel-offline")) : resolve(botTicket())));
       else link.onDrop?.();
     };

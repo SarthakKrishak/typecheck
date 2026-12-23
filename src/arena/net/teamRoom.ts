@@ -2,7 +2,7 @@ import { getRaceWsUrl } from "../../lib/raceUrl";
 import { BOT_TIERS, isSport, isStyle, type FightStyle, type Sport } from "../game/rules";
 import type { Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
-import { ARENA_PROTO_V, connect, sanitizeSnapshot, type FightLink } from "./matchmaking";
+import { ARENA_PROTO_V, connectPatiently, sanitizeSnapshot, type FightLink } from "./matchmaking";
 
 /* ═══════════════════════════════════════════════════════════════════
    Tag team (2v2) rooms, client side. One WebSocket per player for the
@@ -138,11 +138,12 @@ export class TeamLink {
   /** Create (host) or join a room. Rejects with the server's reason. */
   static async open(opts: {
     create: boolean; code: string; me: FighterProfile; stats: PublicStats; clientId: string;
+    signal: AbortSignal; onRetry: () => void;
   }): Promise<TeamLink> {
     const url = getRaceWsUrl();
     if (!url) throw new Error("Tag team needs the arena server, and it isn't configured here.");
     let ws: WebSocket;
-    try { ws = await connect(url); } catch { throw new Error("The arena server couldn't be reached. Try again in a moment."); }
+    try { ws = await connectPatiently(url, opts.signal, opts.onRetry); } catch { throw new Error("The arena server couldn't be reached. Try again in a moment."); }
     return new Promise<TeamLink>((resolve, reject) => {
       const link = new TeamLink(ws);
       let settled = false;

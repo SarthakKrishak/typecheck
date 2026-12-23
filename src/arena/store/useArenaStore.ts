@@ -11,7 +11,7 @@ export type FighterProfile = {
   color: string;
   style: FightStyle;
   catchphrase: string;
-  /** Favourite discipline: boxing, kung fu or fencing. */
+  /** Favourite discipline. */
   sport: Sport;
 };
 
@@ -100,6 +100,7 @@ function newId() {
   try { return crypto.randomUUID(); } catch { return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
 }
 
+/** Players who only ever used the retired classic test keep their nickname. */
 function legacyName(): string {
   try {
     const raw = localStorage.getItem("typecheck_profile_v1");
@@ -176,7 +177,13 @@ export const useArenaStore = create<State>()(
         const profile = { ...current.profile, ...(p.profile ?? {}) };
         if (!isSport(profile.sport)) profile.sport = "boxing";
         if (!isStyle(profile.style)) profile.style = "brawler";
-        return { ...current, ...p, profile, audio };
+        const career = { ...EMPTY, ...(p.career ?? {}) };
+        for (const k of Object.keys(EMPTY) as (keyof Career)[]) if (!Number.isFinite(career[k])) career[k] = 0;
+        return {
+          ...current, profile, audio, career,
+          clientId: typeof p.clientId === "string" && p.clientId.length >= 8 ? p.clientId : current.clientId,
+          history: Array.isArray(p.history) ? p.history : [],
+        };
       },
       partialize: (s) => ({ clientId: s.clientId, profile: s.profile, career: s.career, history: s.history, audio: s.audio }),
     },

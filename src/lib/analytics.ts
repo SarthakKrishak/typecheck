@@ -23,13 +23,6 @@ function optedOut(): boolean {
   }
 }
 
-function route(): "arena" | "classic" | "overlay" {
-  const path = location.pathname.replace(/\/$/, "");
-  if (path.endsWith("/overlay")) return "overlay";
-  if (path.endsWith("/classic")) return "classic";
-  return "arena";
-}
-
 /** The referring site's host, only when it's another site. */
 function referrerHost(): string {
   try {
@@ -53,7 +46,7 @@ export function startAnalytics() {
     isNew = !localStorage.getItem(SEEN_KEY);
     if (isNew) localStorage.setItem(SEEN_KEY, "1");
   } catch { /* storage blocked: count as returning */ }
-  const body = JSON.stringify({ p: route(), r: referrerHost(), n: isNew ? 1 : 0 });
+  const body = JSON.stringify({ p: "arena", r: referrerHost(), n: isNew ? 1 : 0 });
   try {
     // sendBeacon survives the tab closing and is a CORS "simple" request.
     if (navigator.sendBeacon?.(`${base}/v`, body)) return;

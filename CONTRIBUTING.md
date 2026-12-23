@@ -1,48 +1,32 @@
 # Contributing to KeyKO
 
-Thanks for your interest in contributing. KeyKO is MIT-licensed and 100% local — no backend, no tracking.
-
 ## Setup
 
 ```bash
-git clone https://github.com/SarthakKrishak/Typecraft.git
-cd Typecraft
+git clone https://github.com/SarthakKrishak/typecheck.git
+cd typecheck
 npm install
-npm run dev
+npm run dev        # the game
+npm run dev:race   # in a second terminal: the relay, for online play
 ```
 
-## Before submitting a PR
+## Before opening a PR
 
 ```bash
-npm run lint       # oxlint
-npm run typecheck  # tsc --noEmit
-npm run build      # tsc -b && vite build
+npm run lint
+npm test           # needs Node 22.18+
+npm run build      # includes the type-check
 ```
-
-All three must pass.
 
 ## Ground rules
 
-- **No backend** — everything runs locally. No `fetch` to external APIs except Google Fonts and opt-in GitHub raw file fetch.
-- **Design tokens** — use CSS custom properties from `src/index.css`. Don't hardcode colors.
-- **A11y** — interactive elements need focus states. Use the `Tooltip` component instead of `title` attributes.
-- **Performance** — avoid unnecessary re-renders. Use `React.memo` for list items.
-- **No tracking** — no analytics, no telemetry, no phone-home.
-
-## Code style
-
-- Functional components with hooks
-- Zustand stores with `persist` middleware
-- CSS custom properties for theming (no inline hex values)
-- `kbd` component for keyboard shortcuts
-
-## Good first issues
-
-- Add more code language keywords to `TypingArea.getTokenStyle`
-- Add more quotes to `src/data/quotes.ts`
-- Improve mobile responsiveness of the race mode
-- Add more themes
+- **Old clients keep working.** The app is installable, so cached versions stay in use after a deploy. Add to the relay protocol; don't change existing messages.
+- **The relay decides ranked results.** Never trust a result, trophy count or damage total from the client.
+- **One set of damage rules.** `src/arena/game/rules.ts` and the relay must agree; `npm test` checks that they do.
+- **Keep it fast.** Don't set React state on every frame: the canvas draws itself, and React updates only when something on screen changes.
+- **No third-party requests, cookies or personal data.** Anything new that leaves the device goes in [SECURITY.md](SECURITY.md).
+- **Accessible.** Visible focus states, labels on controls, and respect for reduced motion.
 
 ## Questions
 
-Open a [Discussion](https://github.com/SarthakKrishak/Typecraft/discussions) or reach out on X.
+Open an [issue](https://github.com/SarthakKrishak/typecheck/issues).

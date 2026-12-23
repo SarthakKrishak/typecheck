@@ -1,0 +1,13 @@
+<!doctype html><body style="margin:0;background:#333"><canvas id=c></canvas><script type=module>
+import * as T from "three"; import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js"; import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js"; import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+const q=new URLSearchParams(location.search); const id=q.get("id")||"m1", set=id[0]; const names=(q.get("c")||"guard,jab,cross,hook").split(","); const cols=+(q.get("n")||8);
+const r=new T.WebGLRenderer({canvas:c,antialias:true,preserveDrawingBuffer:true}); const W=1480,H=Math.min(770,names.length*200); r.setSize(W,H); r.toneMapping=T.ACESFilmicToneMapping; r.autoClear=false; r.setScissorTest(true);
+const s=new T.Scene(); s.background=new T.Color(0x444a55); s.environment=new T.PMREMGenerator(r).fromScene(new RoomEnvironment()).texture; s.environmentIntensity=.6;
+const d=new T.DirectionalLight(0xffffff,2.5); d.position.set(2,4,3); s.add(d); s.add(new T.GridHelper(6,12));
+const cam=new T.PerspectiveCamera(30,(W/cols)/(H/names.length),.1,50); 
+const g=await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(`/fighters/${id}.glb`); s.add(g.scene); g.scene.rotation.y=Math.PI/2; g.scene.traverse(o=>o.frustumCulled=false);
+const h=await (await fetch(`/fighters/moves-${set}.json`)).json(); const b=new Int16Array(await (await fetch(`/fighters/moves-${set}.bin`)).arrayBuffer()); const st=3+h.bones.length*4; const bones=h.bones.map(n=>g.scene.getObjectByName(n));
+const a=+(q.get("yaw")||0.35); cam.position.set(Math.sin(a)*5,1.3,Math.cos(a)*5); cam.lookAt(0,.95,0);
+names.forEach((n,row)=>{const k=h.clips[n]; for(let i=0;i<cols;i++){const f=Math.round(i/(cols-1)*(k.n-1)); let o=(k.at+f)*st; bones[0].position.set(b[o]/8000,b[o+1]/8000,b[o+2]/8000); o+=3; bones.forEach(x=>{x.quaternion.set(b[o]/32767,b[o+1]/32767,b[o+2]/32767,b[o+3]/32767).normalize(); o+=4});
+ const w=W/cols,hh=H/names.length; r.setViewport(i*w,H-(row+1)*hh,w,hh); r.setScissor(i*w,H-(row+1)*hh,w,hh); r.clear(); r.render(s,cam);}}); document.title="ready";
+</script>

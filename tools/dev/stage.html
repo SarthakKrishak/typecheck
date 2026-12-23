@@ -1,0 +1,11 @@
+<!doctype html><html><head><link rel="stylesheet" href="/src/arena/arena.css"><style>body{margin:0;background:#000}#h{width:100vw;height:100vh}#h canvas{width:100%;height:100%;display:block}</style></head><body><div id=h></div><script type=module>
+import { ArenaScene, PortraitScene } from "/src/arena/render/scene.ts"; import { openStage } from "/src/arena/stage/stage.ts";
+window.lt=[];new PerformanceObserver(l=>l.getEntries().forEach(e=>lt.push([Math.round(e.startTime),Math.round(e.duration)]))).observe({entryTypes:["longtask"]});
+const q=new URLSearchParams(location.search), sport=q.get("s")||"boxing";
+let sc; if(q.get("p")){sc=new PortraitScene({color:q.get("c1")||"#e63946",style:q.get("a")||"boxer",sport});}else{sc=new ArenaScene({leftColor:q.get("c1")||"#e63946",rightColor:q.get("c2")||"#1d4ed8"}); sc.corners.L.style=q.get("a")||"boxer"; sc.corners.R.style=q.get("b")||"heavy"; sc.sport=sport; sc.tier=+(q.get('t')||0); sc.introMs=+(q.get("intro")||0); if(q.get("bench")){sc.bench.L={color:"#e63946",style:"brawler",name:"A"};sc.bench.R={color:"#1d4ed8",style:"kicker",name:"B"}}}
+window.sc=sc; const t0=performance.now(); const v=await openStage(h,sc,()=>{},()=>false); window.v=v; document.title="ready "+Math.round(performance.now()-t0);
+performance.mark('open');
+// step(seconds): advance deterministically and draw
+window.step=(s)=>{for(let t=0;t<s-1e-6;t+=1/60){sc.update(1000/60);sc.view.present(1/60)}v.frame(0)};
+const r0=performance.now(); v.frame(0); window.first=Math.round(performance.now()-r0); step(1.5); if(q.get("live")){let l=performance.now();window.fps=[];const f=n=>{const d=n-l;l=n;fps.push(d);sc.update(d);v.frame(d/1000);requestAnimationFrame(f)};requestAnimationFrame(f)}
+</script></body></html>

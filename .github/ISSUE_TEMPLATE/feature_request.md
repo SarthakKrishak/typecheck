@@ -1,18 +1,12 @@
 ---
 name: Feature request
-about: Suggest a meaningful, non-forceful feature for KeyKO
+about: Suggest an idea for KeyKO
 title: "[feat] "
 labels: enhancement
 ---
 
-**Is your request meaningful, not forceful?**
-Explain why it helps typing, learning, or privacy — not just gamification.
+**What would you like, and what does it make better for players?**
 
-**Describe the solution**
-Keep `localStorage only`, no backend. How would it work in `TestConfig`/`TypingArea`/`Race`?
+**How should it work?**
 
-**Alternatives**
-What does Monkeytype/Keybr do, and why is this better for KeyKO?
-
-**Additional**
-Would you be willing to PR with `npm run lint` passing?
+**Would you like to build it?**

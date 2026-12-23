@@ -1,6 +1,6 @@
 import { getRaceWsUrl } from "../../lib/raceUrl";
-import { COMMON_WORDS } from "../../data/words";
-import { ARENAS, arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, FIGHT_STYLES, INK_COLORS, isSport, isStyle, type BotTier, type FightStyle, type Sport } from "../game/rules";
+import { FIGHT_WORDS } from "../../../server/words.mjs";
+import { ARENAS, arenaCpu, arenaFor, BOT_NAMES, BOT_TIERS, FIGHT_STYLES, CORNER_COLORS, isSport, isStyle, type BotTier, type FightStyle, type Sport } from "../game/rules";
 import { houseFighters } from "./leaderboard";
 import { emptySnapshot, type Snapshot } from "../game/fight";
 import type { FighterProfile, PublicStats } from "../store/useArenaStore";
@@ -20,7 +20,9 @@ export const SEARCH_MS = 30000;
 /** How long to wait for the server to set up its CPU before running one locally. */
 const CPU_REPLY_MS = 5000;
 /** How long a private duel waits for the invited friend. */
-export const DUEL_WAIT_MS = 5 * 60 * 1000;
+const DUEL_WAIT_MS = 5 * 60 * 1000;
+/** Friends' rooms keep knocking this long: a sleeping relay can take a while to boot. */
+const WAKE_MS = 60_000;
 
 /** A short, unambiguous invite code (no 0/O/1/I). */
 export function newDuelCode(): string {
@@ -32,7 +34,9 @@ export function newDuelCode(): string {
 
 export const isDuelCode = (c: unknown): c is string => typeof c === "string" && /^[A-Z0-9]{4,8}$/.test(c);
 /** Versus card + 3-2-1 countdown before the bell. */
-export const PRE_FIGHT_MS = 7500;
+const PRE_FIGHT_MS = 12500;
+/** The 3-2-1 on its own. */
+export const COUNTDOWN_MS = 3600;
 
 export type Opponent = {
   name: string;
@@ -56,6 +60,8 @@ export interface FightLink {
   onLeft?: ((s: Snapshot) => void) | null;
   onOver: ((o: FightOver) => void) | null;
   onDrop: (() => void) | null;
+  /** The ending, if it arrived before the ring was on screen (rival quit during the intro). */
+  early?: FightOver | "drop";
   /** Server-run CPU bouts: skip the intro (the referee moves the bell up too). */
   skip?(): void;
   close(): void;
@@ -64,7 +70,7 @@ export interface FightLink {
 /** A colour that isn't yours, so two fighters never wear the same ink. */
 export function distinctColor(theirs: string, mine: string): string {
   if (theirs.toLowerCase() !== mine.toLowerCase()) return theirs;
-  return INK_COLORS.find((c) => c.hex.toLowerCase() !== mine.toLowerCase())!.hex;
+  return CORNER_COLORS.find((c) => c.hex.toLowerCase() !== mine.toLowerCase())!.hex;
 }
 
 export type MatchTicket = {
@@ -78,11 +84,10 @@ export type MatchTicket = {
 };
 
 export function fightWords(n = 240): string[] {
-  const pool = (COMMON_WORDS as readonly string[]).filter((w) => /^[a-z]+$/.test(w));
   const out: string[] = [];
   let prev = "";
   while (out.length < n) {
-    const w = pool[Math.floor(Math.random() * pool.length)]!;
+    const w = pick(FIGHT_WORDS);
     if (w !== prev) out.push(w);
     prev = w;
   }
@@ -91,8 +96,8 @@ export function fightWords(n = 240): string[] {
 
 const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]!;
 
-const CPU_LINES = ["Beep boop. Prepare to be punched.", "My keyboard has no backspace.", "I was compiled for this.", "Error 404: mercy not found.", "Typing at the speed of fight."];
-const closestTier = (wpm: number) =>
+const CPU_LINES = ["I don't get tired. You do.", "My keyboard has no backspace.", "I was compiled for this.", "Error 404: mercy not found.", "Typing at the speed of fight."];
+export const closestTier = (wpm: number) =>
   BOT_TIERS.reduce((best, t) => (Math.abs(t.wpm - wpm) < Math.abs(best.wpm - wpm) ? t : best), BOT_TIERS[0]!);
 
 /**
@@ -100,7 +105,7 @@ const closestTier = (wpm: number) =>
  * arena (the same ones listed on that arena's leaderboard), fighting at that
  * arena's strength. Climb an arena and the CPUs get faster and cleaner.
  */
-export function makeArenaBot(me: FighterProfile, trophies: number): Opponent {
+function makeArenaBot(me: FighterProfile, trophies: number): Opponent {
   const arena = arenaFor(trophies);
   const strength = arenaCpu(arena.id);
   const house = houseFighters(arena.id);
@@ -138,10 +143,10 @@ function serverCpuOpponent(me: FighterProfile, raw: unknown): Opponent | null {
 }
 
 /** Practice CPU of a chosen difficulty tier. */
-export function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
+function makeBot(me: FighterProfile, opts: { tier: BotTier }): Opponent {
   const tier = opts.tier;
   const wpm = tier.wpm + Math.round((Math.random() - 0.5) * 6);
-  const colors = INK_COLORS.filter((c) => c.hex !== me.color);
+  const colors = CORNER_COLORS.filter((c) => c.hex !== me.color);
   return {
     name: pick(BOT_NAMES),
     color: pick(colors).hex,
@@ -171,8 +176,21 @@ export function connect(url: string): Promise<WebSocket> {
   });
 }
 
+/** Connect for something only the relay can host, retrying while it wakes up. */
+export async function connectPatiently(url: string, signal: AbortSignal, onRetry: () => void): Promise<WebSocket> {
+  const until = performance.now() + WAKE_MS;
+  for (;;) {
+    try { return await connect(url); } catch (e) {
+      if (signal.aborted || performance.now() > until) throw e;
+      onRetry();
+      await sleep(1500, signal);
+    }
+  }
+}
+
 const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
+    if (signal.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
     const t = window.setTimeout(resolve, ms);
     signal.addEventListener("abort", () => { window.clearTimeout(t); reject(new DOMException("aborted", "AbortError")); }, { once: true });
   });
@@ -198,7 +216,6 @@ export async function searchMatch(opts: {
   me: FighterProfile;
   stats: PublicStats;
   clientId: string;
-  recentWpm: number;
   signal: AbortSignal;
   /** Abort to stop waiting for a human and fight an arena CPU right away. */
   skip?: AbortSignal;
@@ -230,7 +247,9 @@ export async function searchMatch(opts: {
   let ws: WebSocket;
   try {
     opts.onStatus("Connecting to the arena…");
-    ws = await connect(url);
+    ws = duel
+      ? await connectPatiently(url, signal, () => opts.onStatus("Waking up the arena server…"))
+      : await connect(url);
   } catch {
     if (signal.aborted) throw new DOMException("aborted", "AbortError");
     if (duel) throw new Error("duel-offline");
@@ -238,6 +257,8 @@ export async function searchMatch(opts: {
     await sleep(900, signal);
     return botTicket();
   }
+  // Cancelled while connecting: never join the queue as a ghost.
+  if (signal.aborted) { ws.close(); throw new DOMException("aborted", "AbortError"); }
 
   return new Promise<MatchTicket>((resolve, reject) => {
     let done = false;
@@ -332,13 +353,15 @@ export async function searchMatch(opts: {
         over = true;
         const winner = m.winner === "you" || m.winner === "opp" ? m.winner : "draw";
         const reason = m.reason === "ko" || m.reason === "forfeit" ? m.reason : "time";
-        link.onOver?.({ winner, reason });
+        if (link.onOver) link.onOver({ winner, reason });
+        else link.early = { winner, reason };
       }
     };
     ws.onclose = () => {
       window.clearTimeout(cpuWait);
       if (!done) finish(() => (duel ? reject(new Error("duel-offline")) : resolve(botTicket())));
-      else link.onDrop?.();
+      else if (link.onDrop) link.onDrop();
+      else link.early ??= "drop";
     };
 
     send({
@@ -354,13 +377,13 @@ export async function searchMatch(opts: {
   });
 }
 
-/** Practice: always a CPU of the chosen tier. */
-export function practiceTicket(me: FighterProfile, tier: BotTier): MatchTicket {
+/** Practice: a CPU of the chosen tier, or the same one again for a rematch (no intro). */
+export function practiceTicket(me: FighterProfile, tier: BotTier, rematch?: Opponent): MatchTicket {
   return {
-    opponent: makeBot(me, { tier }),
+    opponent: rematch ?? makeBot(me, { tier }),
     sport: me.sport,
     words: fightWords(),
-    startsAt: performance.now() + PRE_FIGHT_MS,
+    startsAt: performance.now() + (rematch ? COUNTDOWN_MS : PRE_FIGHT_MS),
     link: null,
   };
 }

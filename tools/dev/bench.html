@@ -1,0 +1,17 @@
+<!doctype html><title>bench</title><style>body{margin:0;background:#000}#h{width:1480px;height:760px}canvas{width:100%;height:100%}</style><div id=h></div>
+<script type="module">
+// Cost of one frame, measured by drawing and reading a pixel back (so the graphics chip has really finished).
+import { openStage } from "/src/arena/stage/stage.ts";
+import { ArenaScene } from "/src/arena/render/scene.ts";
+const q = new URLSearchParams(location.search);
+window.setup = async (sport = q.get("s") || "boxing", tier = 0) => {
+  const s = new ArenaScene({ leftColor: "#e63946", rightColor: "#1d4ed8" }); s.sport = sport; s.tier = tier; s.setStyles("brawler", "heavy");
+  const h = document.getElementById("h"), v = await openStage(h, s, () => {}, () => false);
+  return { s, v, view: s.view, gl: h.querySelector("canvas").getContext("webgl2") };
+};
+const med = (a) => a.sort((x, y) => x - y)[a.length >> 1];
+window.cost = (b, n = 24) => { const px = new Uint8Array(4), c = [], g = [], d = []; const fin = () => b.gl.readPixels(0, 0, 1, 1, b.gl.RGBA, b.gl.UNSIGNED_BYTE, px);
+  for (let i = 0; i < n + 4; i++) { const t0 = performance.now(); b.s.update(16); const t1 = performance.now(); b.v.frame(0.25); const t2 = performance.now(); fin(); const t3 = performance.now(); if (i > 3) { c.push(t1 - t0); d.push(t2 - t1); g.push(t3 - t0); } }
+  return `update ${med(c).toFixed(1)} submit ${med(d).toFixed(1)} total ${med(g).toFixed(1)}`; };
+window.ready = true;
+</script>

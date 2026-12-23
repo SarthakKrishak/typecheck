@@ -2,19 +2,18 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <!-- Paint the arena's paper background from the very first frame (no dark flash before JS runs). -->
-    <script>if (!/\/(classic|overlay)\/?$/.test(location.pathname)) document.documentElement.dataset.app = "arena";</script>
-    <style>html[data-app="arena"],html[data-app="arena"] body{background:#fbf7ee;color:#1b1b1f;margin:0}</style>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- Dark from the very first frame, before any CSS or JS arrives. -->
+    <style>html,body{background:#0a0b0d;color:#f1efea;margin:0}</style>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
 
     <!-- Primary SEO -->
-    <title>KeyKO: Type to Fight | Stickman Typing Battles</title>
-    <meta name="description" content="A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble. Climb 7 arenas, fight real opponents or CPU. Free, no sign-up." />
-    <meta name="keywords" content="typing test, free typing test, wpm test, words per minute, typing speed test, online typing test, typing practice, typing race, touch typing, learn typing, typing skills, cwpm, kpm, data entry test, 10fastfingers alternative, monkeytype alternative" />
+    <title>KeyKO: Type to Fight | Realistic 3D Typing Battles</title>
+    <meta name="description" content="A realistic 3D fighting game powered by your typing. Every word is a strike, every typo a stumble. Climb 7 arenas, fight real opponents or CPU. Free, no sign-up." />
+    <meta name="keywords" content="typing game, typing fight, 3D typing game, typing battle, multiplayer typing game, 1v1 typing, typing duel, tag team typing, typing practice, wpm, touch typing, typing speed" />
     <meta name="author" content="Sarthak Krishak" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
     <meta name="googlebot" content="index, follow" />
-    <link rel="canonical" href="https://typecheckin.vercel.app/" />
+    <link rel="canonical" href="https://keyko.imaginum.in/" />
 
     <!-- Icons (bump ?v= whenever the artwork changes: browsers cache favicons hard) -->
     <link rel="icon" href="/favicon.ico?v=2" sizes="32x32" />
@@ -25,26 +24,23 @@
 
 
     <!-- Performance -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Permanent+Marker&family=Patrick+Hand&family=Courier+Prime:wght@400;700&display=swap" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Permanent+Marker&family=Patrick+Hand&family=Courier+Prime:wght@400;700&display=swap" />
+    <link rel="preload" as="image" type="image/webp" href="/stills/hero.webp" fetchpriority="high" />
 
     <!-- Theme -->
-    <meta name="theme-color" content="#fbf7ee" />
-    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#0a0b0d" />
+    <meta name="color-scheme" content="dark" />
 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="KeyKO" />
-    <meta property="og:url" content="https://typecheckin.vercel.app/" />
+    <meta property="og:url" content="https://keyko.imaginum.in/" />
     <meta property="og:title" content="KeyKO: Type to Fight" />
-    <meta property="og:description" content="A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble. No sign-up required." />
-    <meta property="og:image" content="https://typecheckin.vercel.app/og-image.jpg" />
+    <meta property="og:description" content="A realistic 3D fighting game powered by your typing. Every word is a strike, every typo a stumble. No sign-up required." />
+    <meta property="og:image" content="https://keyko.imaginum.in/og-image.jpg?v=2" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="KeyKO: two hand-drawn stickmen boxing in a packed arena. Type to fight." />
+    <meta property="og:image:alt" content="KeyKO: two boxers trading punches in a packed arena. Type to fight." />
     <meta property="og:locale" content="en_US" />
 
     <!-- Twitter -->
@@ -52,8 +48,8 @@
     <meta name="twitter:site" content="@SarthakKrishak" />
     <meta name="twitter:creator" content="@SarthakKrishak" />
     <meta name="twitter:title" content="KeyKO: Type to Fight" />
-    <meta name="twitter:description" content="A hand-drawn stickman fighting game powered by your typing. Duel friends or go tag team 2v2. Free, no sign-up." />
-    <meta name="twitter:image" content="https://typecheckin.vercel.app/og-image.jpg" />
+    <meta name="twitter:description" content="A realistic 3D fighting game powered by your typing. Duel friends or go tag team 2v2. Free, no sign-up." />
+    <meta name="twitter:image" content="https://keyko.imaginum.in/og-image.jpg?v=2" />
 
     <!-- Structured Data: WebApplication -->
     <script type="application/ld+json">
@@ -62,23 +58,20 @@
       "@type": "WebApplication",
       "name": "KeyKO",
       "alternateName": "KeyKO: Type to Fight",
-      "url": "https://typecheckin.vercel.app/",
-      "description": "A hand-drawn stickman fighting game powered by your typing. Every word is a punch, every typo a stumble.",
-      "applicationCategory": "EducationalApplication",
+      "url": "https://keyko.imaginum.in/",
+      "description": "A realistic 3D fighting game powered by your typing. Every word is a strike, every typo a stumble.",
+      "applicationCategory": "GameApplication",
       "operatingSystem": "Any",
       "browserRequirements": "Requires JavaScript",
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
       "author": { "@type": "Person", "name": "Sarthak Krishak", "url": "https://github.com/Sarthakkrishak" },
-      "aggregateRating": { "@type": "AggregateRating", "ratingValue": "5", "ratingCount": "1" },
       "featureList": [
-        "Typing speed test (WPM)",
-        "Real-time multiplayer race",
-        "Detailed analytics and progress tracking",
-        "Keyboard error heatmap",
-        "Weak-key coaching",
-        "Multiple test modes",
-        "Custom text practice",
-        "Offline support (PWA)"
+        "Real-time 1v1 typing fights",
+        "Private duels by invite link",
+        "2v2 tag team matches",
+        "Four sports: boxing, kung fu, fencing and archery",
+        "Seven ranked arenas with live leaderboards",
+        "Practice against CPU fighters, also offline (PWA)"
       ]
     }
     </script>

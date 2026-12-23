@@ -406,26 +406,6 @@ export function sfxDrum(accent = false) {
   burst(c, out, t, { color: "white", type: "bandpass", freq: 1700, q: 1, peak: 0.08, decay: 0.012 });
 }
 
-/** Two steel blades meeting. */
-export function sfxClang() {
-  const r = ready("bell"); if (!r) return;
-  const { c, out } = r;
-  const t = c.currentTime + 0.003;
-  const bus = c.createGain();
-  bus.gain.value = 0.1;
-  bus.connect(out);
-  const f0 = 1450 + Math.random() * 450;
-  const ratios: [number, number, number][] = [[1, 0.5, 1.3], [1.47, 0.42, 1.05], [2.09, 0.32, 0.85], [2.56, 0.26, 0.65], [3.39, 0.18, 0.48], [4.17, 0.12, 0.34], [5.6, 0.08, 0.22]];
-  for (const [ratio, amp, dec] of ratios) {
-    const fr = f0 * vary(ratio, 0.02);
-    tone(c, bus, t, { freq: fr, peak: amp, attack: 0.0008, decay: dec });
-    tone(c, bus, t, { freq: fr + 3 + Math.random() * 4, peak: amp * 0.6, attack: 0.0008, decay: dec * 0.8 });
-  }
-  burst(c, bus, t, { color: "white", type: "highpass", freq: 4000, peak: 1.6, decay: 0.005 });
-  // "Shing" of the edges scraping
-  burst(c, bus, t + 0.005, { color: "white", type: "bandpass", freq: 7600, sweepTo: 3400, q: 2, peak: 0.35, attack: 0.02, decay: 0.12 });
-}
-
 /* ── Crowd (channel: crowd) ─────────────────────────────────────── */
 
 type CrowdSet = { murmur: AudioBuffer; roar: AudioBuffer };

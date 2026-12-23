@@ -4,6 +4,45 @@ All notable changes to KeyKO (formerly Typecheck) are documented here.
 
 ## [Unreleased]
 
+### Added
+- Realistic 3D fighters, motion-captured moves, photographed venues and a live crowd
+  replace the hand-drawn look in all four sports.
+- Ring walks: both fighters enter with a name card, then face off over the tale of
+  the tape. The wait before an online bout is now 12.5 seconds (was 7.5).
+- Live leaderboard on Supabase, for your arena and for all arenas. Trophies now
+  survive relay restarts, and a Supabase outage only delays results.
+
+### Removed
+- The classic typing test and everything only it used: `/classic`, `/overlay`,
+  race rooms, daily challenge, badges, coach, replays and themes. Old links
+  redirect to the home page. Saved classic data in players' browsers is untouched.
+
+### Changed
+- Much faster: the home page opens on a photograph and starts the live bout only when
+  you try it. Each device gets a drawing quality it can hold, fights adapt if they
+  fall behind, and loading a bout no longer freezes the page.
+- Home page buttons sit above the demo fight; "Quick fight vs CPU" starts a bout
+  directly. Lobby fight buttons stay on screen while you scroll.
+- A rematch against a CPU is against the same CPU, with no intro.
+- No web fonts: text uses the device's own. Screens faster than 120 Hz
+  no longer make the canvas draw extra frames.
+- Phones are asked to tap to open the keyboard before the bell.
+- Relay tests (`npm test`); `npm run typecheck` now checks the code (it checked no files).
+
+### Fixed (arena)
+- A bout is no longer lost track of when the rival quits during the intro.
+- Cancelling a search while connecting no longer leaves you in the queue.
+- Caps Lock and phone auto-capitals no longer count as typos, and several words
+  arriving in one input event all count.
+- Duels and tag team keep trying while the relay wakes up.
+- "Start over" on the error screen clears the save that caused the error.
+- The relay saves pending results on shutdown and keeps an unreadable
+  leaderboard file instead of overwriting it.
+- Canonical, social and sitemap URLs point at keyko.imaginum.in; an invented
+  star rating was removed from the search metadata.
+
+The entries below predate the removal, so some describe features that are now gone.
+
 ### Security
 - Relay can no longer be crashed by a malformed request URL (HTTP or WebSocket upgrade).
 - Proxy IP headers are trusted only behind a known proxy (`TRUST_PROXY`), so

@@ -1,15 +1,9 @@
-<!-- Use `npm run lint` and `npm run build` before PR -->
-## What
-<!-- Why this is meaningful, not forceful -->
-
-## How
-<!-- `localStorage` only? No new `fetch` to external? Tested Win `Ctrl` + Mac `⌘`? -->
+## What and why
 
 ## Screenshots
-<!-- If UI: before/after, theme Ink/Paper -->
+<!-- For anything visible: before and after, desktop and phone width -->
 
 ## Checklist
-- [ ] `npm run lint` passes
-- [ ] `npm run build` passes (`tsc -b && vite build`)
-- [ ] No new backend/auth — stays `Privacy-first · Local storage only`
-- [ ] Added to `README` features table if user-facing
+- [ ] `npm run lint`, `npm test` and `npm run build` pass
+- [ ] Cached older clients still work with the relay
+- [ ] Anything new that leaves the device is listed in `SECURITY.md`

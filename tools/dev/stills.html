@@ -1,0 +1,29 @@
+<!doctype html><title>stills</title><style>body{margin:0;background:#000}#h canvas{display:block;width:100%;height:100%}</style><div id=h></div><script type=module>
+// Page photographs, taken from the real engine: run tools/dev/save.mjs, open this page.
+import { ArenaScene } from "/src/arena/render/scene.ts"; import { openStage } from "/src/arena/stage/stage.ts"; import * as T from "three";
+const only = new URLSearchParams(location.search).get("only");
+const shots = [
+  { name: "hero", w: 1600, h: 900, a: "brawler", b: "heavy", tier: 4, safe: { top: .12, right: 0, bottom: .17, left: .36 }, s: "boxing", t: 1.5 },
+  { name: "walk", w: 1600, h: 900, a: "heavy", b: "boxer", tier: 4, s: "boxing", c1: "#7e22ce", intro: 0.27, cam: [[0.9, 1.25, 3.4], [-0.62, 1.28, 0], 40] },
+  { name: "boxing", w: 1000, h: 1250, a: "boxer", b: "heavy", tier: 4, s: "boxing", hit: "cross", at: .19, cam: [[-0.95, 1.55, 2.0], [0.02, 1.32, 0], 44] },
+  { name: "kungfu", w: 1000, h: 1250, a: "brawler", b: "ninja", c1: "#ea580c", tier: 0, s: "kungfu", hit: "kick", at: .20, cam: [[0.5, 1.1, 2.7], [0.0, 1.12, 0], 46] },
+  { name: "fencing", w: 1000, h: 1250, a: "boxer", b: "ninja", tier: 0, s: "fencing", hit: "cross", at: .16, cam: [[1.5, 1.3, 3.3], [0.12, 1.0, 0], 46] },
+  { name: "archery", w: 1000, h: 1250, a: "kicker", b: "boxer", c1: "#15803d", tier: 0, s: "archery", hit: "uppercut", at: .15, cam: [[-1.5, 1.42, 1.9], [-2.4, 1.28, 0], 42] },
+];
+const save = async (name, url) => { const b = Uint8Array.from(atob(url.split(",")[1]), (x) => x.charCodeAt(0)); return (await fetch(`http://localhost:5199/${name}.png`, { method: "POST", body: b })).status; };
+window.done = [];
+for (const o of shots) {
+  if (only && !only.split(",").includes(o.name)) continue;
+  h.style.width = o.w / devicePixelRatio + "px"; h.style.height = o.h / devicePixelRatio + "px";
+  const sc = new ArenaScene({ leftColor: o.c1 ?? "#e63946", rightColor: "#1d4ed8" }); sc.corners.L.style = o.a; sc.corners.R.style = o.b; sc.sport = o.s; sc.tier = o.tier; if (o.safe) sc.safe = o.safe;
+  if (o.intro) { sc.startIntro(performance.now() + 9e6); sc.introMs = 8900; sc.introAt = o.intro; sc.startIntro = () => {}; sc.walkIn = () => {}; }
+  const v = await openStage(h, sc, () => {}, () => false);
+  const step = (s) => { for (let t = 0; t < s - 1e-6; t += 1 / 120) { sc.update(1000 / 120); sc.view.present(1 / 120); } };
+  step(o.t ?? 1.2); if (o.hit) { sc.attack("L", o.hit, 9, true); step(o.at); }
+  if (o.cam) { const [e, l, f] = o.cam; sc.view.present = () => { const c = sc.view.camera; c.clearViewOffset(); c.aspect = o.w / o.h; c.fov = f; c.position.set(...e); c.lookAt(...l); c.updateProjectionMatrix(); }; }
+  v.frame(0);
+  const status = await save(o.name, h.querySelector("canvas").toDataURL("image/png"));
+  done.push(o.name + status); v.close();
+}
+document.title = "done";
+</script>

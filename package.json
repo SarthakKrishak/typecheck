@@ -2,32 +2,31 @@
   "name": "keyko",
   "private": false,
   "version": "1.1.0",
-  "description": "Type faster. Race anyone. The open-source typing test that lives in your browser.",
+  "description": "A free, open-source typing game: realistic 3D athletes fight with every word you type.",
   "author": {
     "name": "Sarthak Krishak",
     "url": "https://github.com/SarthakKrishak"
   },
   "license": "MIT",
   "keywords": [
-    "typing-test",
+    "typing-game",
+    "typing",
     "wpm",
-    "touch-typing",
-    "typing-speed",
-    "open-source",
+    "multiplayer",
+    "fighting-game",
+    "3d",
+    "canvas",
     "react",
     "typescript",
-    "race",
-    "keyboard",
-    "mechanical-keyboard",
     "pwa"
   ],
-  "homepage": "https://github.com/SarthakKrishak/Typecraft#readme",
+  "homepage": "https://keyko.imaginum.in",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SarthakKrishak/Typecraft.git"
+    "url": "git+https://github.com/SarthakKrishak/typecheck.git"
   },
   "bugs": {
-    "url": "https://github.com/SarthakKrishak/Typecraft/issues"
+    "url": "https://github.com/SarthakKrishak/typecheck/issues"
   },
   "type": "module",
   "scripts": {
@@ -37,18 +36,18 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc -b",
+    "test": "node --test --disable-warning=ExperimentalWarning \"server/*.test.mjs\""
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
+    "@supabase/realtime-js": "^2.121.0",
     "@vercel/analytics": "^2.0.1",
-    "framer-motion": "^13.1.1",
-    "peerjs": "^1.5.5",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "recharts": "^3.10.1",
+    "three": "^0.188.0",
     "ws": "^8.22.0",
     "zustand": "^5.0.15"
   },
@@ -57,11 +56,13 @@
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
+    "@types/three": "^0.188.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.0",
     "autoprefixer": "^10.5.4",
     "oxlint": "^1.79.0",
     "postcss": "^8.5.26",
+    "sharp": "^0.35.6",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.2",
     "vite": "^8.2.2",

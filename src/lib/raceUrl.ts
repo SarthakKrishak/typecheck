@@ -1,6 +1,5 @@
 /**
- * Where the race / arena relay lives (server/race-server.mjs).
- * Kept dependency-free so the arena doesn't pull PeerJS into its bundle.
+ * Where the relay lives (server/race-server.mjs).
  */
 export function getRaceWsUrl(): string | null {
   try {

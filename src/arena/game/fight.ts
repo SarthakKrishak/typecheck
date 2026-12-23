@@ -1,6 +1,6 @@
 import {
   MAX_HP, MISS_SELF_DAMAGE, round1, wordAttack,
-  type AttackKind, type BotTier, type FightStyle, type Side,
+  type AttackKind, type FightStyle, type Side,
 } from "./rules";
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -32,8 +32,6 @@ export type FightEvents = {
   change: () => void;
 };
 
-export type Outcome = { winner: Side | null; reason: "ko" | "time" | "forfeit" };
-
 /** WPM is measured over at least 4 s, so the first word can't read as 200 WPM. */
 const MIN_WPM_WINDOW_MIN = 4 / 60;
 
@@ -46,12 +44,12 @@ export class FightEngine {
   opp: Snapshot = emptySnapshot();
   maxCombo = 0;
   cleanWords = 0;
-  wordsDone = 0;
+  /** Whether each submitted word was clean; its length is the current word's index. */
+  readonly results: boolean[] = [];
   correctChars = 0;
   keystrokes = 0;
   wrongKeys = 0;
   startedAt = 0;
-  outcome: Outcome | null = null;
   /** Local view says someone is down, awaiting authority (net mode). */
   localKo: Side | null = null;
   private hits = 0;
@@ -68,7 +66,7 @@ export class FightEngine {
 
   get hpL() { return Math.max(0, MAX_HP - this.opp.dealt - this.me.self); }
   get hpR() { return Math.max(0, MAX_HP - this.me.dealt - this.opp.self); }
-  get over() { return !!this.outcome || !!this.localKo; }
+  get over() { return !!this.localKo; }
 
   start(at: number) { this.startedAt = at; }
 
@@ -102,9 +100,9 @@ export class FightEngine {
   /** A word was submitted with space. */
   submit(word: string, typed: string) {
     if (this.over) return;
-    this.wordsDone++;
     this.keystrokes++; // the space
     const clean = typed === word;
+    this.results.push(clean);
     if (clean) {
       this.correctChars += word.length + 1;
       if (this.wordDirty) this.me.combo = 0;
@@ -155,7 +153,6 @@ export class FightEngine {
     const next = { ...s, dealt: Math.max(cur.dealt, s.dealt), self: Math.max(cur.self, s.self) };
     if (side === "L") { this.me = next; this.maxCombo = Math.max(this.maxCombo, next.combo); }
     else this.opp = next;
-    if (this.outcome) { this.ev.change(); return; }
     const other: Side = side === "L" ? "R" : "L";
     const dDealt = next.dealt - cur.dealt;
     const dSelf = next.self - cur.self;
@@ -266,8 +263,4 @@ export class BotTypist {
     this.snap.seq++;
     this.onSnapshot({ ...this.snap });
   }
-}
-
-export function botFor(tier: BotTier, jitter = 0): { wpm: number; accuracy: number } {
-  return { wpm: Math.max(15, tier.wpm + jitter), accuracy: tier.accuracy };
 }

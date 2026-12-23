@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Fight, type BenchInfo, type TagBout } from "./Fight";
-import { SwordsLoader } from "./Searching";
-import { arenaFor, BOT_TIERS, SPORTS, STYLES, type ArenaInfo } from "../game/rules";
-import { fightWords, type MatchTicket, type Opponent } from "../net/matchmaking";
+import { RingWalk, type Card } from "../components/RingWalk";
+import { boutScene, type ArenaScene } from "../render/scene";
+import { lite } from "../lib/color";
+import { arenaFor, BOT_TIERS, SPORTS, STYLES } from "../game/rules";
+import { COUNTDOWN_MS, fightWords, type MatchTicket, type Opponent } from "../net/matchmaking";
 import {
   BOUTS, findMember, score, TEAM_COLORS, TEAM_NAMES, TeamLink, teamOf,
   type BoutResult, type BoutStart, type MatchResult, type TeamIdx, type TeamMember, type TeamRoom,
@@ -26,8 +28,10 @@ type Active = {
   spectator: boolean;
   left: FighterProfile;
   ticket: MatchTicket;
-  venue: ArenaInfo;
+  scene: ArenaScene;
   bench: { L: BenchInfo | null; R: BenchInfo | null };
+  /** Who fought each bout of this match so far (for the final card). */
+  names: BoutNames[];
 };
 
 /** Who fought a bout, for the final card. */
@@ -40,7 +44,7 @@ const bench = (m: TeamMember | null | undefined): BenchInfo | null => (m ? { nam
 const howWon = (r: BoutResult["reason"]) => (r === "ko" ? "by K.O." : r === "forfeit" ? "by forfeit" : "on points");
 
 /** Build one bout as seen from my corner (my team is always on the left). */
-function buildBout(link: TeamLink, room: TeamRoom, start: BoutStart, mine: FighterProfile): Active | null {
+function buildBout(link: TeamLink, room: TeamRoom, start: BoutStart, mine: FighterProfile, earlier: BoutNames[]): Active | null {
   const mySide = teamOf(room, room.you) ?? 0;
   const lId = start.fighters[mySide], rId = start.fighters[other(mySide)];
   const L = findMember(room, lId), R = findMember(room, rId);
@@ -49,7 +53,7 @@ function buildBout(link: TeamLink, room: TeamRoom, start: BoutStart, mine: Fight
   const left: FighterProfile = spectator
     ? { name: L.name, color: L.color, style: L.style, catchphrase: L.catchphrase, sport: room.sport }
     : mine;
-  // Two fighters in the same ink would be impossible to tell apart.
+  // Two fighters in the same colour would be impossible to tell apart.
   const rColor = R.color !== left.color ? R.color : left.color === "#1d4ed8" ? "#e63946" : "#1d4ed8";
   const opponent: Opponent = {
     name: R.name, color: rColor, style: R.style, catchphrase: R.catchphrase,
@@ -57,6 +61,7 @@ function buildBout(link: TeamLink, room: TeamRoom, start: BoutStart, mine: Fight
   };
   const partner = (t: TeamIdx, id: string) => room.teams[t].find((m) => m && m.id !== id) ?? null;
   const top = Math.max(0, ...room.teams.flat().map((m) => m?.stats.trophies ?? 0));
+  const corners = { L: bench(partner(mySide, lId)), R: bench(partner(other(mySide), rId)) };
   return {
     key: start.seq,
     bout: start.bout,
@@ -64,8 +69,9 @@ function buildBout(link: TeamLink, room: TeamRoom, start: BoutStart, mine: Fight
     spectator,
     left,
     ticket: { opponent, sport: room.sport, words: start.words, startsAt: start.startsAt, link: link.boutLink(start.bout, mySide, !spectator) },
-    venue: { ...arenaFor(top), name: "Tag Team Night" },
-    bench: { L: bench(partner(mySide, lId)), R: bench(partner(other(mySide), rId)) },
+    scene: boutScene({ left, right: opponent, sport: room.sport, venue: arenaFor(top), bench: corners, introUntil: start.startsAt - COUNTDOWN_MS }),
+    bench: corners,
+    names: [...earlier.slice(0, start.bout), { l: left.name, r: R.name, lc: left.color, rc: rColor }],
   };
 }
 
@@ -73,75 +79,68 @@ export function TagTeam({ code, create, onExit }: { code: string; create: boolea
   const [link, setLink] = useState<TeamLink | null>(null);
   const [room, setRoom] = useState<TeamRoom | null>(null);
   const [active, setActive] = useState<Active | null>(null);
-  const [boutRes, setBoutRes] = useState<BoutResult | null>(null);
-  const [match, setMatch] = useState<MatchResult | null>(null);
-  const [showRes, setShowRes] = useState(false);
+  /** The finished bout's card (plus the match result after the last bout). */
+  const [over, setOver] = useState<{ res: BoutResult; match: MatchResult | null } | null>(null);
+  const [waking, setWaking] = useState(false);
   const activeRef = useRef<Active | null>(null);
   const resTimer = useRef(0);
-  /** Who fought each bout of the current match (for the final card). */
-  const [cardNames, setCardNames] = useState<BoutNames[]>([]);
   const onExitRef = useRef(onExit);
   useEffect(() => { onExitRef.current = onExit; }, [onExit]);
+
+  const show = useCallback((a: Active | null) => {
+    activeRef.current?.ticket.link?.close();
+    activeRef.current = a;
+    window.clearTimeout(resTimer.current);
+    setActive(a);
+    setOver(null);
+  }, []);
 
   // Connect. Deferred one tick so React StrictMode's mount→unmount→mount
   // doesn't open (and instantly drop) a room.
   useEffect(() => {
-    let alive = true;
+    const ac = new AbortController();
     let l: TeamLink | null = null;
+    const listen = (x: TeamLink) => x.subscribe((e) => {
+      if (e.t === "room") setRoom(e.room);
+      else if (e.t === "bout") {
+        const a = x.room && buildBout(x, x.room, e.start, useArenaStore.getState().profile, activeRef.current?.names ?? []);
+        if (a) show(a);
+      } else if (e.t === "boutOver") {
+        if (activeRef.current?.bout !== e.result.bout) return;
+        // Let the K.O. / decision play out before the card slides in.
+        window.clearTimeout(resTimer.current);
+        resTimer.current = window.setTimeout(() => setOver({ res: e.result, match: e.match }), e.result.reason === "ko" ? 1900 : 1300);
+      } else if (e.t === "closed") {
+        onExitRef.current("Lost the connection to the team room.");
+      }
+    });
     const t = window.setTimeout(() => {
       const st = useArenaStore.getState();
-      TeamLink.open({ create, code, me: st.profile, stats: st.publicStats(), clientId: st.clientId }).then(
+      TeamLink.open({
+        create, code, me: st.profile, stats: st.publicStats(), clientId: st.clientId,
+        signal: ac.signal, onRetry: () => { if (!ac.signal.aborted) setWaking(true); },
+      }).then(
         (x) => {
-          if (!alive) { x.close(); return; }
+          if (ac.signal.aborted) { x.close(); return; }
           l = x;
+          listen(x);
           setLink(x);
           setRoom(x.room);
         },
-        (e: unknown) => { if (alive) onExitRef.current((e as Error)?.message || "Couldn't open the team room."); },
+        (e: unknown) => { if (!ac.signal.aborted) onExitRef.current((e as Error)?.message || "Couldn't open the team room."); },
       );
     }, 0);
     const bye = () => l?.close();
     window.addEventListener("pagehide", bye);
     return () => {
-      alive = false;
+      ac.abort();
       window.clearTimeout(t);
       window.clearTimeout(resTimer.current);
       window.removeEventListener("pagehide", bye);
       activeRef.current?.ticket.link?.close();
       l?.close();
     };
-  }, [code, create]);
-
-  useEffect(() => {
-    if (!link) return;
-    return link.subscribe((e) => {
-      if (e.t === "room") setRoom(e.room);
-      else if (e.t === "bout") {
-        const r = link.room;
-        if (!r) return;
-        const a = buildBout(link, r, e.start, useArenaStore.getState().profile);
-        if (!a) return;
-        activeRef.current?.ticket.link?.close();
-        activeRef.current = a;
-        const n: BoutNames = { l: a.left.name, r: a.ticket.opponent.name, lc: a.left.color, rc: a.ticket.opponent.color };
-        setCardNames((prev) => { const next = a.bout === 0 ? [] : [...prev]; next[a.bout] = n; return next; });
-        window.clearTimeout(resTimer.current);
-        setActive(a);
-        setBoutRes(null);
-        setMatch(null);
-        setShowRes(false);
-      } else if (e.t === "boutOver") {
-        if (activeRef.current?.bout !== e.result.bout) return;
-        setBoutRes(e.result);
-        setMatch(e.match);
-        // Let the K.O. / decision play out before the card slides in.
-        window.clearTimeout(resTimer.current);
-        resTimer.current = window.setTimeout(() => setShowRes(true), e.result.reason === "ko" ? 1900 : 1300);
-      } else if (e.t === "closed") {
-        onExitRef.current("Lost the connection to the team room.");
-      }
-    });
-  }, [link]);
+  }, [code, create, show]);
 
   // A new bout (or going back to the room) starts at the top of the page.
   const view = active?.key ?? 0;
@@ -149,22 +148,12 @@ export function TagTeam({ code, create, onExit }: { code: string; create: boolea
 
   const leave = useCallback(() => { link?.close(); onExitRef.current(); }, [link]);
 
-  const backToRoom = useCallback(() => {
-    activeRef.current?.ticket.link?.close();
-    activeRef.current = null;
-    window.clearTimeout(resTimer.current);
-    setActive(null);
-    setBoutRes(null);
-    setMatch(null);
-    setShowRes(false);
-  }, []);
-
   if (!link || !room) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center px-5 text-center a-enter">
-        <SwordsLoader />
-        <h1 className="a-display text-4xl mt-4"><span className="a-dots">{create ? "Opening the tag team room" : "Joining the tag team"}</span></h1>
-        <button type="button" className="a-btn a-btn-sm mt-10" onClick={() => onExitRef.current()}>✕ Cancel</button>
+        <h1 className="a-title text-4xl md:text-5xl"><span className="a-dots">{create ? "Opening the tag team room" : "Joining the tag team"}</span></h1>
+        {waking && <p className="text-xl a-muted mt-3" role="status">Waking up the arena server…</p>}
+        <button type="button" className="a-btn a-btn-sm mt-10" onClick={() => onExitRef.current()}>Cancel</button>
       </div>
     );
   }
@@ -178,22 +167,23 @@ export function TagTeam({ code, create, onExit }: { code: string; create: boolea
     ? { l: findMember(room, room.teams[me][active.bout + 1]?.id ?? "")?.name, r: findMember(room, room.teams[them][active.bout + 1]?.id ?? "")?.name }
     : null;
 
-  let overlay = <BoutIntro key={active.key} active={active} />;
-  if (showRes && boutRes) {
+  let overlay: ReactNode = null;
+  if (over) {
+    const { res: boutRes, match } = over;
     overlay = match
-      ? <MatchCard room={room} mySide={me} match={match} bouts={cardNames} results={room.results} link={link} onBack={backToRoom} onLeave={leave} />
+      ? <MatchCard room={room} mySide={me} match={match} bouts={active.names} results={room.results} link={link} onBack={() => show(null)} onLeave={leave} />
       : (
-        <div className="absolute inset-0 z-20 grid place-items-center p-3 bg-[rgba(251,247,238,0.55)]">
+        <div className="absolute inset-0 z-20 grid place-items-center p-3 bg-black/55">
           <div className="a-card a-enter p-5 md:p-6 text-center max-w-md" role="status">
-            <div className="a-badge">BOUT {boutRes.bout + 1} RESULT</div>
-            <h2 className="a-display text-4xl mt-2" style={{ color: boutRes.winner == null ? "var(--ink)" : boutRes.winner === me ? "var(--green)" : "var(--red)" }}>
-              {winnerName(boutRes) ? `${winnerName(boutRes)} wins!` : "DRAW!"}
+            <div className="a-muted">Bout {boutRes.bout + 1} result</div>
+            <h2 className="a-title text-5xl mt-1" style={{ color: boutRes.winner == null ? "var(--text)" : boutRes.winner === me ? "var(--green)" : "var(--red-text)" }}>
+              {winnerName(boutRes) ? `${winnerName(boutRes)} wins` : "Draw"}
             </h2>
             {boutRes.winner != null && <p className="text-xl">{howWon(boutRes.reason)}</p>}
             <p className="a-display text-2xl mt-3">
-              <span style={{ color: TEAM_COLORS[me] }}>{s[me]}</span> – <span style={{ color: TEAM_COLORS[them] }}>{s[them]}</span>
+              <span style={{ color: lite(TEAM_COLORS[me]) }}>{s[me]}</span> – <span style={{ color: lite(TEAM_COLORS[them]) }}>{s[them]}</span>
             </p>
-            {next && <p className="a-muted text-lg mt-2">Tag in! Next up: <b>{next.l ?? "?"}</b> vs <b>{next.r ?? "?"}</b></p>}
+            {next && <p className="a-muted text-lg mt-2">Next up: <b>{next.l ?? "?"}</b> vs <b>{next.r ?? "?"}</b></p>}
           </div>
         </div>
       );
@@ -201,13 +191,13 @@ export function TagTeam({ code, create, onExit }: { code: string; create: boolea
 
   const tag: TagBout = {
     spectator: active.spectator,
-    bench: active.bench,
     header: <TeamBar room={room} mySide={me} bout={active.bout} onLeave={leave} />,
+    intro: <BoutIntro active={active} />,
     overlay,
     watching: (
       <div className="a-typebox !cursor-default text-center" role="status">
-        <div className="a-display text-2xl">🍿 Ringside seat: cheer on <span style={{ color: active.left.color }}>{active.left.name}</span>!</div>
-        <div className="a-muted text-lg mt-1">
+        <div className="a-display text-2xl">You're ringside for <span style={{ color: lite(active.left.color) }}>{active.left.name}</span></div>
+        <div className="a-muted mt-1">
           {active.bout === 0 ? "You're up next: your bout starts as soon as this one ends." : "Your bout is done. Your partner decides the match now."}
         </div>
       </div>
@@ -218,10 +208,10 @@ export function TagTeam({ code, create, onExit }: { code: string; create: boolea
   return (
     <Fight
       key={active.key}
+      scene={active.scene}
       match={active.ticket}
       me={active.left}
       ranked={false}
-      venue={active.venue}
       onExit={leave}
       tag={tag}
     />
@@ -240,54 +230,47 @@ function TeamBar({ room, mySide, bout, onLeave }: { room: TeamRoom; mySide: Team
     onLeave();
   };
   return (
-    <div className="a-card a-card-flat px-3 py-1.5 grid grid-cols-[1fr_auto_1fr_auto] items-center gap-3">
+    <div className="mx-auto max-w-[1280px] mb-2 pb-2 border-b border-[var(--line)] grid grid-cols-[1fr_auto_1fr_auto] items-center gap-3">
       <div className="min-w-0">
-        <div className="a-display text-sm" style={{ color: TEAM_COLORS[mySide] }}>{TEAM_NAMES[mySide]} · your team</div>
+        <div className="a-display text-sm" style={{ color: lite(TEAM_COLORS[mySide]) }}>{TEAM_NAMES[mySide]}, your team</div>
         <div className="truncate text-lg leading-tight">{names(mySide)}</div>
       </div>
       <div className="text-center">
         <div className="a-display text-3xl leading-none">
-          <span style={{ color: TEAM_COLORS[mySide] }}>{s[mySide]}</span> – <span style={{ color: TEAM_COLORS[them] }}>{s[them]}</span>
+          <span style={{ color: lite(TEAM_COLORS[mySide]) }}>{s[mySide]}</span> – <span style={{ color: lite(TEAM_COLORS[them]) }}>{s[them]}</span>
         </div>
-        <div className="a-muted text-sm">bout {Math.min(bout + 1, BOUTS)} of {BOUTS}</div>
+        <div className="a-muted text-sm">Bout {Math.min(bout + 1, BOUTS)} of {BOUTS}</div>
       </div>
       <div className="min-w-0 text-right">
-        <div className="a-display text-sm" style={{ color: TEAM_COLORS[them] }}>{TEAM_NAMES[them]}</div>
+        <div className="a-display text-sm" style={{ color: lite(TEAM_COLORS[them]) }}>{TEAM_NAMES[them]}</div>
         <div className="truncate text-lg leading-tight">{names(them)}</div>
       </div>
-      <button type="button" className={`a-chip !py-0.5 ${confirm ? "!bg-[var(--red)] !text-white" : ""}`} onClick={quit} title="Leave the tag team match">
-        {confirm ? "Leave?" : "✕"}
+      <button type="button" className={`a-btn a-btn-sm ${confirm ? "a-btn-red" : "a-btn-ghost"}`} onClick={quit} title="Leave the tag team match">
+        {confirm ? "Really leave?" : "Leave"}
       </button>
     </div>
   );
 }
 
-/** "Bout 1 of 2: A vs B" over the ring until the 3-2-1 takes over. */
+/** Both fighters' entrances, until the 3-2-1 takes over. */
 function BoutIntro({ active }: { active: Active }) {
-  const [on, setOn] = useState(() => active.ticket.startsAt - performance.now() > 3700);
-  useEffect(() => {
-    if (!on) return;
-    const t = window.setTimeout(() => setOn(false), active.ticket.startsAt - 3700 - performance.now());
-    return () => window.clearTimeout(t);
-  }, [on, active]);
-  if (!on) return null;
-  const { left, ticket, bench: b } = active;
+  const { left, ticket: { opponent, sport }, bench: b, names } = active;
+  const card = (c: { name: string; color: string; style: string; catchphrase: string }, t: TeamIdx, partner: BenchInfo | null): Card => ({
+    name: c.name, color: c.color, corner: TEAM_NAMES[t], quote: c.catchphrase.trim(),
+    facts: [styleLabel(c.style), ...(partner ? [`partner: ${partner.name}`] : [])],
+  });
   return (
-    <div className="absolute inset-0 z-10 grid place-items-center p-3 pointer-events-none">
-      <div className="a-card a-enter px-6 py-4 text-center max-w-[90%]" style={{ background: "#fffdf7" }}>
-        <div className="a-badge">TAG TEAM · BOUT {active.bout + 1} OF {BOUTS}</div>
-        <div className="a-display text-3xl md:text-5xl mt-2 break-words">
-          <span style={{ color: left.color }}>{left.name}</span> <span className="a-muted text-2xl md:text-3xl">vs</span>{" "}
-          <span style={{ color: ticket.opponent.color }}>{ticket.opponent.name}</span>
-        </div>
-        {(b.L || b.R) && (
-          <div className="a-muted text-lg mt-1">
-            At ringside: {[b.L?.name, b.R?.name].filter(Boolean).join(" · ")}
-          </div>
-        )}
-        {active.spectator && <div className="text-lg mt-1">You're watching this one from ringside.</div>}
-      </div>
-    </div>
+    <RingWalk
+      scene={active.scene}
+      event={<>Tag team, bout {active.bout + 1} of {BOUTS}<span className="block text-base font-normal text-[#c9cbd1]">{SPORTS.find((x) => x.id === sport)?.label}{active.spectator ? ", you're watching this one from ringside" : ""}</span></>}
+      left={card(left, active.mySide, b.L)}
+      right={card(opponent, other(active.mySide), b.R)}
+      tape={[
+        { label: "style", left: styleLabel(left.style), right: styleLabel(opponent.style) },
+        { label: "at ringside", left: b.L?.name ?? "—", right: b.R?.name ?? "—" },
+        ...(names.length > 1 ? [{ label: "bout 1", left: names[0]!.l, right: names[0]!.r }] : []),
+      ]}
+    />
   );
 }
 
@@ -301,23 +284,23 @@ function MatchCard({ room, mySide, match, bouts, results, link, onBack, onLeave 
   const isHost = room.host === room.you;
   const tie = match.wins[0] === match.wins[1];
   const primary = useRef<HTMLButtonElement>(null);
-  useEffect(() => { primary.current?.focus(); }, []);
+  useEffect(() => { primary.current?.focus({ preventScroll: true }); }, []);
   const full = room.teams.every((t) => t.every(Boolean));
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-3 bg-[rgba(251,247,238,0.65)] backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-labelledby="team-result">
+    <div className="fixed inset-0 z-50 grid place-items-center p-3 bg-black/70" role="dialog" aria-modal="true" aria-labelledby="team-result">
       <div className="a-card a-enter w-full max-w-xl p-5 md:p-7 max-h-full overflow-y-auto text-center">
-        <h2 id="team-result" className="a-display text-5xl md:text-6xl" style={{ color: won ? "var(--green)" : lost ? "var(--red)" : "var(--ink)" }}>
-          {won ? "TEAM VICTORY!" : lost ? "TEAM DEFEAT" : "TEAM DRAW"}
+        <h2 id="team-result" className="a-title text-5xl md:text-6xl" style={{ color: won ? "var(--green)" : lost ? "var(--red-text)" : "var(--text)" }}>
+          {won ? "Your team wins" : lost ? "Your team loses" : "Team draw"}
         </h2>
         <p className="a-display text-3xl mt-2">
-          <span style={{ color: TEAM_COLORS[mySide] }}>{match.wins[mySide]}</span> – <span style={{ color: TEAM_COLORS[them] }}>{match.wins[them]}</span>
+          <span style={{ color: lite(TEAM_COLORS[mySide]) }}>{match.wins[mySide]}</span> – <span style={{ color: lite(TEAM_COLORS[them]) }}>{match.wins[them]}</span>
         </p>
         {tie && (
           <p className="a-muted text-lg">
             Level on bouts, so total damage decides: {Math.round(match.dmg[mySide])} vs {Math.round(match.dmg[them])}.
           </p>
         )}
-        <hr className="a-divider my-4" />
+        <hr className="a-divider !my-4" />
         <ol className="text-left flex flex-col gap-2">
           {results.map((r) => {
             const n = bouts[r.bout];
@@ -325,7 +308,7 @@ function MatchCard({ room, mySide, match, bouts, results, link, onBack, onLeave 
             return (
               <li key={r.bout} className="flex items-baseline justify-between gap-3 flex-wrap">
                 <span className="text-lg">
-                  <b>Bout {r.bout + 1}:</b> <span style={{ color: n?.lc }}>{n?.l ?? "?"}</span> vs <span style={{ color: n?.rc }}>{n?.r ?? "?"}</span>
+                  <b>Bout {r.bout + 1}:</b> <span style={{ color: lite(n?.lc ?? "#fff") }}>{n?.l ?? "?"}</span> vs <span style={{ color: lite(n?.rc ?? "#fff") }}>{n?.r ?? "?"}</span>
                 </span>
                 <span className="a-muted">{winner ? `${winner} ${howWon(r.reason)}` : "draw"}</span>
               </li>
@@ -336,7 +319,7 @@ function MatchCard({ room, mySide, match, bouts, results, link, onBack, onLeave 
         <div className="mt-5 flex flex-wrap gap-3 justify-center">
           {isHost ? (
             <button ref={primary} type="button" className="a-btn a-btn-red" disabled={!full} onClick={() => link.start(fightWords())}>
-              ↻ Rematch, same teams
+              Rematch, same teams
             </button>
           ) : null}
           <button ref={isHost ? undefined : primary} type="button" className="a-btn" onClick={onBack}>Back to team room</button>
@@ -363,8 +346,8 @@ function InviteLink({ code }: { code: string }) {
       <div className="a-display text-xl">Send this link to your teammates and rivals</div>
       <p className="a-muted">Anyone with it joins the room (up to 4 fighters). Code <b className="a-mono">{code}</b></p>
       <div className="mt-3 flex gap-2 flex-wrap">
-        <input id="team-link" className="a-input !text-base flex-1 min-w-0" readOnly value={url} onFocus={(e) => e.currentTarget.select()} aria-label="Team invite link" />
-        <button type="button" className="a-btn a-btn-sm a-btn-hl" onClick={copy}>{copied ? "Copied!" : "Copy link"}</button>
+        <input id="team-link" className="a-input !text-base !w-auto flex-1 min-w-0" readOnly value={url} onFocus={(e) => e.currentTarget.select()} aria-label="Team invite link" />
+        <button type="button" className="a-btn a-btn-sm" onClick={copy}>{copied ? "Copied" : "Copy link"}</button>
         {canShare && (
           <button type="button" className="a-btn a-btn-sm" onClick={() => navigator.share({ title: "KeyKO tag team", text: "Join my 2v2 tag team typing fight!", url }).catch(() => {})}>
             Share
@@ -391,10 +374,9 @@ function TeamLobby({ room, link, onLeave }: { room: TeamRoom; link: TeamLink; on
       </div>
 
       <div className="text-center mt-6">
-        <div className="a-badge">TAG TEAM · 2 v 2 · {sport.label}</div>
-        <h1 className="a-display text-4xl md:text-5xl mt-2">Pick your <span className="a-hl">tag partner</span></h1>
+        <h1 className="a-title text-5xl md:text-6xl">Pick your tag partner</h1>
         <p className="a-muted text-lg mt-2 max-w-2xl">
-          Each corner sends its <b>top</b> fighter in first. When that bout ends, the second pair tags in.
+          Two v two at {sport.label.toLowerCase()}. Each corner sends its <b>top</b> fighter in first. When that bout ends, the second pair tags in.
           Whoever isn't fighting waits at ringside and watches live.
         </p>
       </div>
@@ -403,13 +385,13 @@ function TeamLobby({ room, link, onLeave }: { room: TeamRoom; link: TeamLink; on
 
       <div className="mt-7 w-full max-w-5xl grid md:grid-cols-[1fr_auto_1fr] gap-5 md:gap-6 items-start">
         {([0, 1] as const).map((t) => (
-          <TeamPanel key={t} room={room} t={t} link={link} tier={tier} myTeam={myTeam} isHost={isHost} after={t === 0 ? <div className="a-vs text-center select-none self-center hidden md:block" aria-hidden>VS</div> : null} />
+          <TeamPanel key={t} room={room} t={t} link={link} tier={tier} myTeam={myTeam} isHost={isHost} after={t === 0 ? <div className="a-title text-4xl a-muted select-none self-center hidden md:block" aria-hidden>vs</div> : null} />
         ))}
       </div>
 
       {isHost && (
         <div className="mt-6 w-full max-w-5xl grid md:grid-cols-2 gap-4">
-          <div className="a-card a-card-flat p-4">
+          <div className="a-card p-4">
             <span className="a-label" id="tt-sport">Sport (host picks)</span>
             <div role="radiogroup" aria-labelledby="tt-sport" className="flex flex-wrap gap-2">
               {SPORTS.map((sp) => (
@@ -419,12 +401,12 @@ function TeamLobby({ room, link, onLeave }: { room: TeamRoom; link: TeamLink; on
               ))}
             </div>
           </div>
-          <div className="a-card a-card-flat p-4">
+          <div className="a-card p-4">
             <span className="a-label" id="tt-tier">CPU strength (for “Add CPU”)</span>
             <div role="radiogroup" aria-labelledby="tt-tier" className="flex flex-wrap gap-2">
               {BOT_TIERS.map((t) => (
                 <button key={t.id} type="button" role="radio" aria-checked={tier === t.id} className="a-chip" onClick={() => setTier(t.id)}>
-                  {t.label} <span className="a-muted text-sm">~{t.wpm}</span>
+                  {t.label} <span className="a-muted text-sm">{t.wpm} wpm</span>
                 </button>
               ))}
             </div>
@@ -436,21 +418,21 @@ function TeamLobby({ room, link, onLeave }: { room: TeamRoom; link: TeamLink; on
         {isHost ? (
           <>
             <button type="button" className="a-btn a-btn-red a-btn-lg" disabled={filled < 4} onClick={() => link.start(fightWords())}>
-              🔔 Start the match
+              Start the match
             </button>
             <p className="a-muted text-lg" aria-live="polite">
               {filled < 4
                 ? `${4 - filled} empty ${4 - filled === 1 ? "slot" : "slots"}: send the link, or fill ${4 - filled === 1 ? "it" : "them"} with a CPU.`
-                : "Everyone's in. Ring the bell!"}
+                : "Everyone's in."}
             </p>
           </>
         ) : (
           <p className="a-display text-2xl" aria-live="polite"><span className="a-dots">Waiting for {host?.name ?? "the host"} to ring the bell</span></p>
         )}
         <p className="a-muted max-w-xl">
-          Most bouts won takes the match. At 1–1, the team that dealt more total damage wins. Friendly: no trophies at stake.
+          Most bouts won takes the match. At one win each, the team that dealt more total damage wins. Friendly: no trophies at stake.
         </p>
-        <button type="button" className="a-btn a-btn-sm a-btn-ghost mt-4" onClick={onLeave}>✕ Leave the team room</button>
+        <button type="button" className="a-btn a-btn-sm a-btn-ghost mt-4" onClick={onLeave}>Leave the team room</button>
       </div>
     </div>
   );
@@ -464,10 +446,10 @@ function TeamPanel({ room, t, link, tier, myTeam, isHost, after }: {
   const hasRoom = team.some((m) => !m || !!m.cpu);
   return (
     <>
-      <section className={`a-card overflow-hidden w-full ${t === 0 ? "a-tilt-l" : "a-tilt-r"}`} aria-label={TEAM_NAMES[t]}>
-        <header className="flex items-center justify-between gap-2 px-4 py-2 border-b-[3px] border-[var(--ink)]" style={{ background: TEAM_COLORS[t] }}>
-          <span className="a-display text-white text-xl tracking-wide [text-shadow:2px_2px_0_rgba(0,0,0,.35)]">{TEAM_NAMES[t].toUpperCase()}</span>
-          {mine && <span className="a-badge">YOUR TEAM</span>}
+      <section className={`a-card overflow-hidden w-full`} aria-label={TEAM_NAMES[t]}>
+        <header className="flex items-center justify-between gap-2 px-4 py-2 " style={{ background: TEAM_COLORS[t] }}>
+          <span className="a-display text-white text-xl">{TEAM_NAMES[t]}</span>
+          {mine && <span className="a-badge !bg-black/40">Your team</span>}
         </header>
         <ol className="p-3 flex flex-col gap-2">
           {team.map((m, slot) => (
@@ -477,12 +459,12 @@ function TeamPanel({ room, t, link, tier, myTeam, isHost, after }: {
         <div className="px-3 pb-3 flex gap-2 flex-wrap">
           {(mine || isHost) && (
             <button type="button" className="a-btn a-btn-sm" onClick={() => link.swap(t)} title="Swap who fights first">
-              ↕ Swap order
+              Swap order
             </button>
           )}
           {!mine && myTeam != null && (
-            <button type="button" className="a-btn a-btn-sm a-btn-hl" disabled={!hasRoom} onClick={() => link.switchTeam()}>
-              {hasRoom ? `⇄ Join ${TEAM_NAMES[t]}` : "Team full"}
+            <button type="button" className="a-btn a-btn-sm" disabled={!hasRoom} onClick={() => link.switchTeam()}>
+              {hasRoom ? `Join ${TEAM_NAMES[t]}` : "Team full"}
             </button>
           )}
         </div>
@@ -498,31 +480,31 @@ function Slot({ m, slot, t, room, link, tier, isHost }: {
   const you = !!m && m.id === room.you;
   const cpuTier = m ? tierOf(m.cpu) : undefined;
   return (
-    <li className="a-card a-card-flat px-3 py-2 flex items-center gap-3 min-h-[4rem]" style={{ background: you ? "#fff6c2" : "#fffdf7" }}>
+    <li className={`px-3 py-2 flex items-center gap-3 min-h-[4rem] rounded-[3px] ${you ? "a-you" : "bg-[var(--panel-2)]"}`}>
       <span className="a-display text-lg w-10 shrink-0 text-center leading-none">
         {slot === 0 ? "1st" : "2nd"}
         <span className="block a-muted text-xs font-normal">bout {slot + 1}</span>
       </span>
       {m ? (
         <>
-          <span className="w-5 h-5 rounded-full border-2 border-[var(--ink)] shrink-0" style={{ background: m.color }} aria-hidden />
+          <span className="w-1.5 h-9 shrink-0" style={{ background: m.color }} aria-hidden />
           <span className="min-w-0 flex-1">
-            <span className="a-display text-xl truncate block leading-tight" style={{ color: m.color }}>{m.name}</span>
+            <span className="a-display text-xl truncate block leading-tight" style={{ color: lite(m.color) }}>{m.name}</span>
             <span className="a-muted text-sm">
-              {cpuTier ? <>🤖 CPU · {cpuTier.label} ~{cpuTier.wpm} wpm</> : <>{styleLabel(m.style)} · <TrophyIcon className="w-3.5 h-3.5 inline -mt-0.5" /> {m.stats.trophies}</>}
+              {cpuTier ? <>CPU, {cpuTier.label}, {cpuTier.wpm} wpm</> : <>{styleLabel(m.style)}, <TrophyIcon className="w-3.5 h-3.5 inline -mt-0.5" /> {m.stats.trophies}</>}
             </span>
           </span>
-          {you && <span className="a-badge">YOU</span>}
-          {m.id === room.host && <span className="a-badge" style={{ background: "var(--hl)" }}>HOST</span>}
+          {you && <span className="a-badge">You</span>}
+          {m.id === room.host && <span className="a-badge a-badge-gold">Host</span>}
           {m.cpu && isHost && (
-            <button type="button" className="a-chip !py-0.5" onClick={() => link.kick(m.id)} aria-label={`Remove ${m.name}`} title="Remove this CPU">✕</button>
+            <button type="button" className="a-chip !min-h-0 !py-1 !text-sm" onClick={() => link.kick(m.id)} aria-label={`Remove ${m.name}`}>Remove</button>
           )}
         </>
       ) : (
         <>
-          <span className="a-muted italic flex-1">Waiting for a friend…</span>
+          <span className="a-muted flex-1">Waiting for a friend…</span>
           {isHost && (
-            <button type="button" className="a-btn a-btn-sm" onClick={() => link.addCpu(t, tier)}>🤖 Add CPU</button>
+            <button type="button" className="a-btn a-btn-sm" onClick={() => link.addCpu(t, tier)}>Add CPU</button>
           )}
         </>
       )}

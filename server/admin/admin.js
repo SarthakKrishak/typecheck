@@ -173,7 +173,7 @@
       ["Visitors", (d) => d.visitors], ["New", (d) => d.newVisitors], ["Page views", (d) => d.visits],
       ["Players", (d) => d.players], ["Arena players", (d) => d.arenaPlayers], ["Peak online", (d) => d.peakConnections],
       ["Ranked vs players", (d) => c(d, "rankedHuman")], ["Ranked vs CPU", (d) => c(d, "rankedCpu")], ["Duels", (d) => c(d, "duels")],
-      ["Tag team", (d) => c(d, "tagTeamMatches")], ["Race rooms", (d) => c(d, "raceRoomsCreated")], ["Races", (d) => c(d, "racesStarted")], ["Race joins", (d) => c(d, "raceJoins")],
+      ["Tag team", (d) => c(d, "tagTeamMatches")],
     ];
     const head = el("tr", {}, ...cols.map(([h]) => el("th", { scope: "col", text: h })));
     const rows = [...list].reverse().map((d) => el("tr", {}, ...cols.map(([, f], i) => el(i ? "td" : "th", i ? {} : { scope: "row" }, document.createTextNode(i ? fmt(f(d)) : f(d))))));
@@ -188,7 +188,6 @@
       [live.fights, "1v1 bouts (players)"],
       [live.cpuFights, "ranked CPU bouts"],
       [live.searching, "searching for a match"],
-      [live.racers, `racers in ${fmt(live.raceRooms)} rooms`],
       [live.teamPlayers, `tag team players in ${fmt(live.teamRooms)} rooms`],
       [live.leaderboardPlayers, "on the leaderboard"],
     ]);
@@ -200,14 +199,13 @@
       [sum(list, (d) => d.players), "player-days"],
       [sum(list, (d) => c(d, "rankedHuman") + c(d, "rankedCpu") + c(d, "duels")), "1v1 bouts"],
       [sum(list, (d) => c(d, "tagTeamMatches")), "tag team matches"],
-      [sum(list, (d) => c(d, "racesStarted")), "races started"],
       [Math.max(0, ...list.map((d) => d.peakConnections || 0)), "peak concurrent"],
     ]);
     bars($("c-visitors"), list, (d) => d.visitors || 0, "visitors");
     bars($("c-players"), list, (d) => d.players || 0, "players");
     bars($("c-ranked"), list, (d) => c(d, "rankedHuman") + c(d, "rankedCpu"), "ranked bouts");
-    bars($("c-races"), list, (d) => c(d, "racesStarted"), "races");
-    breakdown($("b-routes"), merge(list, "routes"), { arena: "Arena (/)", classic: "Classic (/classic)", overlay: "Overlay (/overlay)" });
+    bars($("c-team"), list, (d) => c(d, "duels") + c(d, "tagTeamMatches"), "friend matches");
+    breakdown($("b-routes"), merge(list, "routes"), { arena: "Arena (/)", classic: "Classic (retired)", overlay: "Overlay (retired)" });
     breakdown($("b-devices"), merge(list, "devices"));
     breakdown($("b-countries"), merge(list, "countries"));
     breakdown($("b-referrers"), merge(list, "referrers"));

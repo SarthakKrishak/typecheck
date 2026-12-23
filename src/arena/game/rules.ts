@@ -87,27 +87,18 @@ export function wordAttack(word: string, combo: number, style: FightStyle, n: nu
 
 export const round1 = (n: number) => Math.round(n * 10) / 10;
 
-export const ATTACK_SHOUTS: Record<AttackKind, string[]> = {
-  jab: ["POW!", "BIP!", "TAP!"],
-  cross: ["BAM!", "WHAP!", "SMACK!"],
-  hook: ["WHACK!", "THWACK!", "BOFF!"],
-  kick: ["THUD!", "WHUMP!", "KRAK!"],
-  uppercut: ["KAPOW!", "SOCK!", "BLAM!"],
-  special: ["KA-BOOM!", "SUPER!", "ULTRA!"],
-};
-
 /* ── Arenas (ranked ladder) ─────────────────────────────────────── */
 
 export type ArenaInfo = { id: number; name: string; min: number; blurb: string; accent: string };
 
 export const ARENAS: ArenaInfo[] = [
-  { id: 0, name: "Backyard Brawl", min: 0, blurb: "Plastic chairs, garden hose ropes. Every legend starts here.", accent: "#8a6d3b" },
+  { id: 0, name: "Backyard Brawl", min: 0, blurb: "Folding chairs and floodlights. Every legend starts here.", accent: "#8a6d3b" },
   { id: 1, name: "Garage Gym", min: 150, blurb: "Oil stains and a borrowed punching bag.", accent: "#4b5563" },
-  { id: 2, name: "Street Corner", min: 400, blurb: "A chalk ring and a crowd that heckles typos.", accent: "#0f766e" },
-  { id: 3, name: "Ink Dojo", min: 750, blurb: "Silent masters. Brush-stroke precision.", accent: "#7c2d12" },
+  { id: 2, name: "Street Corner", min: 400, blurb: "One lamp, one ring, and a crowd that heckles typos.", accent: "#0f766e" },
+  { id: 3, name: "Iron Dojo", min: 750, blurb: "Silent masters. Nothing but precision.", accent: "#7c2d12" },
   { id: 4, name: "Steel Cage", min: 1200, blurb: "No escape. Only clean keystrokes.", accent: "#334155" },
-  { id: 5, name: "Paper Colosseum", min: 1800, blurb: "Ten thousand doodles roaring your name.", accent: "#b45309" },
-  { id: 6, name: "Hall of Legends", min: 2600, blurb: "Where the fastest fingers are carved in graphite.", accent: "#a21caf" },
+  { id: 5, name: "Grand Colosseum", min: 1800, blurb: "Ten thousand people roaring your name.", accent: "#b45309" },
+  { id: 6, name: "Hall of Legends", min: 2600, blurb: "Only the fastest hands in the world fight here.", accent: "#a21caf" },
 ];
 
 export function arenaFor(trophies: number): ArenaInfo {
@@ -129,9 +120,9 @@ export const ARENA_CPU: { wpm: number; accuracy: number }[] = [
   { wpm: 30, accuracy: 0.9 },    // Backyard Brawl
   { wpm: 40, accuracy: 0.92 },   // Garage Gym
   { wpm: 50, accuracy: 0.935 },  // Street Corner
-  { wpm: 60, accuracy: 0.945 },  // Ink Dojo
+  { wpm: 60, accuracy: 0.945 },  // Iron Dojo
   { wpm: 72, accuracy: 0.955 },  // Steel Cage
-  { wpm: 85, accuracy: 0.965 },  // Paper Colosseum
+  { wpm: 85, accuracy: 0.965 },  // Grand Colosseum
   { wpm: 100, accuracy: 0.975 }, // Hall of Legends
 ];
 
@@ -159,18 +150,18 @@ export const BOT_TIERS: BotTier[] = [
 ];
 
 export const BOT_NAMES = [
-  "Inkblot", "Scribbles", "Doodlebug", "Smudge", "Eraser Ed", "Graphite Gus",
-  "Margin Max", "Crosshatch", "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam",
-  "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
+  "Knuckles Kane", "Duke Mercer", "Razor Ruiz", "Kid Dynamo", "Vince Calder", "Hammer Holt",
+  "Silk Santos", "Cobra Quinn", "Rocco Vale", "Maddox Reed", "Slate Harlan", "Rico Storm",
+  "Bishop Drake", "Lefty Moran", "Atlas Boone", "Dante Cross", "Nico Flint", "Ace Tanaka",
 ];
 
-export const INK_COLORS = [
-  { id: "red", hex: "#e63946", label: "Marker Red" },
-  { id: "blue", hex: "#1d4ed8", label: "Ballpoint Blue" },
-  { id: "green", hex: "#15803d", label: "Felt Green" },
-  { id: "orange", hex: "#ea580c", label: "Crayon Orange" },
-  { id: "purple", hex: "#7e22ce", label: "Gel Purple" },
-  { id: "black", hex: "#1f2937", label: "Pencil Lead" },
+export const CORNER_COLORS = [
+  { id: "red", hex: "#e63946", label: "Red" },
+  { id: "blue", hex: "#1d4ed8", label: "Blue" },
+  { id: "green", hex: "#15803d", label: "Green" },
+  { id: "orange", hex: "#ea580c", label: "Orange" },
+  { id: "purple", hex: "#7e22ce", label: "Purple" },
+  { id: "black", hex: "#1f2937", label: "Black" },
 ] as const;
 
 export const STYLES: { id: FightStyle; label: string; blurb: string }[] = [
@@ -178,5 +169,5 @@ export const STYLES: { id: FightStyle; label: string; blurb: string }[] = [
   { id: "kicker", label: "Kicker", blurb: "Long legs, longer reach." },
   { id: "brawler", label: "Brawler", blurb: "A bit of everything." },
   { id: "ninja", label: "Ninja", blurb: "Masked, quick, kicks from nowhere." },
-  { id: "heavy", label: "Heavyweight", blurb: "Big belly, sledgehammer hooks." },
+  { id: "heavy", label: "Heavyweight", blurb: "Slow feet, sledgehammer hooks." },
 ];

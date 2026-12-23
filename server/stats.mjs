@@ -3,8 +3,8 @@
 // What it records (aggregate daily counters only, last 90 days):
 //   • visits: page loads reported by the app's beacon (POST /v), unique
 //     visitors, new vs returning, route, referrer site, country, device type
-//   • game activity: race rooms, races started, ranked / CPU / duel bouts,
-//     tag team matches, unique players, peak concurrent connections
+//   • game activity: ranked / CPU / duel bouts, tag team matches, unique
+//     players, peak concurrent connections
 //
 // What it never stores: IP addresses, user agents, names or typed text.
 // Unique counts use sha256(dailySalt + ip + userAgent) truncated to 12 hex
@@ -22,12 +22,9 @@ import { dirname } from "node:path";
 const KEEP_DAYS = 90;
 const MAX_SET = 200_000; // unique hashes kept per set per day (memory bound)
 const MAX_KEYS = 120; // distinct referrers / countries per day before folding into "other"
-const ROUTES = new Set(["arena", "classic", "overlay"]);
+const ROUTES = new Set(["arena"]);
 
-export const COUNTERS = [
-  "raceRoomsCreated", "raceJoins", "racesStarted",
-  "rankedHuman", "rankedCpu", "duels", "tagTeamRooms", "tagTeamMatches",
-];
+export const COUNTERS = ["rankedHuman", "rankedCpu", "duels", "tagTeamRooms", "tagTeamMatches"];
 
 const dayKey = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 
@@ -63,7 +60,7 @@ export function createStats({ file }) {
   let playerSet = new Set();
   let arenaSet = new Set();
   let dirty = false;
-  let saving = false;
+  let saving = null; // the write in flight, if any
 
   try {
     const saved = JSON.parse(readFileSync(file, "utf8"));
@@ -112,7 +109,7 @@ export function createStats({ file }) {
       if (referrer) bump(d.referrers, referrer);
       dirty = true;
     },
-    /** A WebSocket connected (race, arena or tag team). */
+    /** A WebSocket connected (1v1 or tag team). */
     connection(ip, ua, live) {
       const d = day();
       if (addUnique(playerSet, hash(ip, ua))) d.players++;
@@ -144,11 +141,13 @@ export function createStats({ file }) {
       delete totals.arenaPlayers; // distinct per day only (ids aren't kept across days)
       return { generatedAt: new Date().toISOString(), live, today: today, days, totals };
     },
-    /** Async, non-blocking save (skipped while one is in flight). */
+    /** Async, non-blocking save; waits for a write in flight, so shutdown loses nothing. */
     async flush() {
-      if (!dirty || saving) return;
+      while (saving) await saving;
+      if (!dirty) return;
       dirty = false;
-      saving = true;
+      let done;
+      saving = new Promise((r) => { done = r; });
       try {
         await mkdir(dirname(file), { recursive: true });
         const tmp = `${file}.tmp`;
@@ -161,7 +160,8 @@ export function createStats({ file }) {
         dirty = true;
         console.warn("[race-server] stats save failed:", e?.message);
       } finally {
-        saving = false;
+        saving = null;
+        done();
       }
     },
   };

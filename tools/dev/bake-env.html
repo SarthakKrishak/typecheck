@@ -1,0 +1,20 @@
+<!doctype html><title>bake-env</title><script type="module">
+// Turns the venues' .hdr light maps into finished reflection cubes, so visitors' devices needn't.
+//   node tools/dev/save.mjs <folder>   then open this page, then   node tools/build-env.mjs <folder>
+import * as T from "three"; import { HDRLoader } from "three/examples/jsm/loaders/HDRLoader.js";
+const r = new T.WebGLRenderer(), gl = r.getContext(), out = [];
+for (const id of ["boxing", "kungfu", "fencing", "archery"]) {
+  const t = await new HDRLoader().loadAsync(`/tools/hdr/${id}.hdr`); t.mapping = T.EquirectangularReflectionMapping;
+  const g = new T.PMREMGenerator(r); g._setSize = () => { g._cubeSize = 64; }; // three's default is 256
+  const rt = g.fromEquirectangular(t), tex = r.properties.get(rt.texture).__webglTexture, parts = [], sizes = [];
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  rt.texture.mipmaps.forEach((_, lod) => { const n = rt.width >> lod; sizes.push(n);
+    for (let face = 0; face < 6; face++) {
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + face, tex, lod);
+      const px = new Uint16Array(n * n * 4); gl.readPixels(0, 0, n, n, gl.RGBA, gl.HALF_FLOAT, px); parts.push(px);
+    } });
+  const res = await fetch(`http://127.0.0.1:5199/${id}.env`, { method: "POST", body: new Blob(parts) });
+  out.push([id, sizes.join(), rt.texture.type === T.HalfFloatType, rt.texture.minFilter, rt.texture.magFilter, rt.texture.flipY, rt.texture.colorSpace, gl.getError(), await res.text()]);
+}
+window.out = out;
+</script>

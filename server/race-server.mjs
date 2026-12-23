@@ -1,52 +1,38 @@
-// race-server.mjs — authoritative WebSocket relay for KeyKO races + arena.
+// race-server.mjs — the KeyKO relay: matchmaking, fight referee, tag team
+// rooms, arena leaderboard and usage stats. Every client holds one plain
+// WebSocket; the server owns the rules and declares results. No typed text is
+// stored; fights and rooms live in memory. (The file name is historic: hosts
+// already start it as `node server/race-server.mjs`.)
 //
-// Why this exists: PeerJS/WebRTC (0.peerjs.com cloud signaling) is flaky —
-// NAT traversal fails, the free cloud 503s, and rooms silently degrade to
-// same-device-only "offline demo". This server is a tiny star relay: every
-// client holds ONE plain WebSocket, the server validates + fans out roster /
-// countdown / progress. No typing data is persisted; rooms live in memory.
-//
-// Run:
-//   npm run race-server            (defaults to PORT 8787)
-//   PORT=8787 npm run race-server
-// Deploy anywhere that keeps a process alive (Render / Railway / Fly / VPS):
-//   node server/race-server.mjs
-// Then point the frontend at it:
-//   VITE_RACE_WS_URL=wss://your-host/  npm run build
-// Local dev needs nothing — the app tries ws://<hostname>:8787 automatically
-// on localhost and falls back to P2P when the server isn't running.
+// Run:     npm run race-server            (PORT 8787 by default)
+// Deploy:  anywhere that keeps a process alive (Render / Railway / Fly / VPS),
+//          then build the frontend with VITE_RACE_WS_URL=wss://your-host
+// Local dev needs no config: on localhost the app tries ws://<hostname>:8787.
 //
 // Environment (all optional):
 //   PORT                     listen port (8787)
 //   ALLOWED_ORIGINS          comma-separated Origin allow-list for WebSockets
 //   TRUST_PROXY              auto | cloudflare | fly | xff | none — which proxy
 //                            header carries the real client IP (see clientIp)
-//   LEADERBOARD_FILE         ./data/leaderboard.json
+//   SUPABASE_SECRET_KEY      saves the leaderboard to Supabase and powers its live
+//                            updates; without it only LEADERBOARD_FILE is used
+//   SUPABASE_URL             another Supabase project than server/supabase.mjs
+//   LEADERBOARD_FILE         ./data/leaderboard.json (local copy)
 //   STATS_FILE               ./data/stats.json
 //   STATS_TOKEN              enables GET /stats and the /admin dashboard
-//   RACE_MAX_CONNECTIONS / RACE_MAX_CONN_PER_IP / RACE_MAX_ROOMS / TT_MAX_ROOMS
+//   RACE_MAX_CONNECTIONS / RACE_MAX_CONN_PER_IP / TT_MAX_ROOMS
 //
-// Race protocol (JSON, all messages have string `t`):
-//   c->s  {t:"create", v:1, code, name, clientId, words[], limit, passcode, mode}
-//   c->s  {t:"join",   v:1, code, name, clientId, passcode}
-//   c->s  {t:"progress", p, wpm, finished}
-//   c->s  {t:"start"}            (host only — resets + countdowns everyone)
-//   c->s  {t:"bye"} | {t:"ping", now}
-//   s->c  {t:"welcome", youId, roster, words, limit, isPrivate, mode, startsAt, startsIn}
-//   s->c  {t:"roster", players} | {t:"countdown", startsAt, startsIn} | {t:"allDone"}
-//   s->c  {t:"reject", reason} | {t:"hostLeft"} | {t:"hostMigrated", newHostId}
-//   s->c  {t:"pong", now}
-// `startsIn` (ms, relative) is what clients should use: wall clocks differ
-// between devices. `startsAt` stays for older clients.
-// A `welcome` resolves the join; anything else before it is a lobby failure.
+// The message protocol is documented above each section (1v1, tag team).
 
 import { createServer } from "node:http";
-import { createHash, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync, renameSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import { createLeaderboardDb } from "./leaderboard-db.mjs";
+import { SUPABASE_URL } from "./supabase.mjs";
 import { FIGHT_WORDS } from "./words.mjs";
 import { createStats } from "./stats.mjs";
 
@@ -136,12 +122,13 @@ function readBody(req, res, max, cb) {
   req.on("error", () => { done = true; });
 }
 
-/** Debounced async JSON save (never blocks the event loop on a big write). */
+/**
+ * Async JSON save (never blocks the event loop on a big write). Calls queue up
+ * behind a write in flight, so a save requested at shutdown is never skipped.
+ */
 function jsonSaver(file, label) {
-  let saving = false;
-  return async (data) => {
-    if (saving) return false;
-    saving = true;
+  let last = Promise.resolve(true);
+  const write = async (data) => {
     try {
       await mkdir(dirname(file), { recursive: true });
       const tmp = `${file}.tmp`;
@@ -151,10 +138,9 @@ function jsonSaver(file, label) {
     } catch (e) {
       console.warn(`[race-server] ${label} save failed:`, e?.message);
       return false;
-    } finally {
-      saving = false;
     }
   };
+  return (data) => (last = last.then(() => write(data)));
 }
 
 // ── Usage analytics ──────────────────────────────────────────────────
@@ -165,7 +151,7 @@ const visitRate = limiter(30);
 const statsAuthFails = limiter(10);
 
 // ── Arena leaderboard ────────────────────────────────────────────────
-// GET  /lb?arena=<0..6>&limit=50  → { arena, total, players:[{pid,name,color,style,trophies,played,wins,bestWpm}] }
+// GET  /lb?arena=<0..6|all>&limit=50  → { arena, total, players:[{pid,name,color,style,trophies,played,wins,bestWpm}] }
 // POST /lb  {clientId,name,color,style}  → { ok, pid, listed, trophies?, played?, wins?, bestWpm? }
 // Players are keyed by pid = sha256(clientId)[0:16]; the clientId itself is
 // a private key that never leaves the server, so nobody can overwrite
@@ -173,7 +159,9 @@ const statsAuthFails = limiter(10);
 // Ranked results are recorded HERE, by the referee, when a server-run bout
 // ends (online 1v1 or the server's arena CPU). Self-reported careers are no
 // longer trusted: POST /lb only updates a listed player's name/colour/style.
-// Persisted as JSON at LEADERBOARD_FILE (default ./data/leaderboard.json).
+// Persisted as JSON at LEADERBOARD_FILE (default ./data/leaderboard.json) and,
+// with SUPABASE_SECRET_KEY set, in Supabase, which then is the source of truth.
+// The app reads Supabase directly and uses GET /lb only as a fallback.
 const ARENA_MINS = [0, 150, 400, 750, 1200, 1800, 2600];
 // Mirrors ARENA_CPU in src/arena/game/rules.ts (index = arena id).
 const ARENA_CPU = [
@@ -192,7 +180,15 @@ let lbDirty = false;
 try {
   const saved = JSON.parse(readFileSync(LB_FILE, "utf8"));
   if (Array.isArray(saved)) for (const e of saved) if (e && typeof e.pid === "string") lb.set(e.pid, e);
-} catch { /* first run */ }
+} catch (e) {
+  // No file yet is a normal first run. An unreadable one is kept aside, so the
+  // next save can't overwrite everyone's trophies with an empty board.
+  if (e?.code !== "ENOENT") {
+    const aside = `${LB_FILE}.corrupt-${Date.now()}`;
+    try { renameSync(LB_FILE, aside); } catch { /* unreadable: nothing to move */ }
+    console.error(`[race-server] leaderboard file unreadable (${e?.message}); kept as ${aside}`);
+  }
+}
 
 const saveLb = jsonSaver(LB_FILE, "leaderboard");
 setInterval(async () => {
@@ -200,6 +196,22 @@ setInterval(async () => {
   lbDirty = false;
   if (!(await saveLb(() => [...lb.values()]))) lbDirty = true;
 }, 5000).unref?.();
+
+const SUPABASE_SECRET_KEY = (process.env.SUPABASE_SECRET_KEY || "").trim();
+const lbDb = SUPABASE_SECRET_KEY ? createLeaderboardDb({
+  url: (process.env.SUPABASE_URL || SUPABASE_URL).trim().replace(/\/+$/, ""),
+  key: SUPABASE_SECRET_KEY,
+  onRows: (rows) => {
+    const now = Date.now();
+    for (const r of rows) {
+      if (!lb.has(r.pid)) lbMakeRoom();
+      lb.set(r.pid, { grownAt: now, updatedAt: now, ...lb.get(r.pid), ...r });
+    }
+    lbDirty = true;
+    lbCache.clear();
+  },
+}) : null;
+lbDb?.sync([...lb.values()]);
 
 const pidOf = (clientId) => createHash("sha256").update(clientId).digest("hex").slice(0, 16);
 
@@ -247,10 +259,13 @@ function lbRecord(p, outcome, ko, wpm) {
     lb.set(p.pid, e);
   }
   e.name = p.profile.name; e.color = p.profile.color; e.style = p.profile.style;
+  const delta = trophyDelta(outcome, ko);
+  const speed = Math.max(0, Math.min(ARENA_MAX_WPM, Math.round(wpm || 0)));
   e.played += 1;
   if (outcome === "win") e.wins += 1;
-  e.trophies = Math.max(0, e.trophies + trophyDelta(outcome, ko));
-  e.bestWpm = Math.max(e.bestWpm || 0, Math.max(0, Math.min(ARENA_MAX_WPM, Math.round(wpm || 0))));
+  e.trophies = Math.max(0, e.trophies + delta);
+  e.bestWpm = Math.max(e.bestWpm || 0, speed);
+  lbDb?.record(randomUUID(), e, { delta, won: outcome === "win", wpm: speed });
   e.updatedAt = now;
   e.grownAt = now;
   lbDirty = true;
@@ -272,12 +287,13 @@ function handleLeaderboard(req, res, url) {
   if (req.method === "OPTIONS") { lbJson(res, 204, {}); return; }
   if (!lbRate.ok(clientIp(req))) { lbJson(res, 429, { error: "slow down" }); return; }
   if (req.method === "GET") {
-    const id = Math.max(0, Math.min(ARENA_MINS.length - 1, Number(url.searchParams.get("arena")) | 0));
+    const all = url.searchParams.get("arena") === "all";
+    const id = all ? "all" : Math.max(0, Math.min(ARENA_MINS.length - 1, Number(url.searchParams.get("arena")) | 0));
     const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit")) || 50));
     const key = `${id}:${limit}`;
     const hit = lbCache.get(key);
     if (hit && Date.now() - hit.at < 3000) { lbJson(res, 200, hit.body); return; }
-    const [lo, hi] = arenaRange(id);
+    const [lo, hi] = all ? [0, Infinity] : arenaRange(id);
     const inArena = [...lb.values()].filter((e) => e.trophies >= lo && e.trophies < hi);
     inArena.sort((a, b) => b.trophies - a.trophies || b.wins - a.wins || a.updatedAt - b.updatedAt);
     const players = inArena.slice(0, limit).map(({ pid, name, color, style, trophies, played, wins, bestWpm }) => ({ pid, name, color, style, trophies, played, wins, bestWpm }));
@@ -299,6 +315,7 @@ function handleLeaderboard(req, res, url) {
       const prof = arenaProfile(m);
       if (e.name !== prof.name || e.color !== prof.color || e.style !== prof.style) {
         e.name = prof.name; e.color = prof.color; e.style = prof.style;
+        lbDb?.look(e);
         lbDirty = true;
         lbCache.clear();
       }
@@ -313,26 +330,13 @@ const PORT = Number(process.env.PORT || 8787);
 const MAX_CONNECTIONS = Math.max(1, Number(process.env.RACE_MAX_CONNECTIONS || 5000));
 const MAX_CONN_PER_IP = Math.max(1, Number(process.env.RACE_MAX_CONN_PER_IP || 12));
 const MAX_MSGS_PER_SEC = 40; // per connection; well above any honest client
-// Optional comma-separated list, e.g. "https://typecheckin.vercel.app,http://localhost:5173".
+// Optional comma-separated list, e.g. "https://keyko.imaginum.in,http://localhost:5173".
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean);
 const connsByIp = new Map(); // ip -> count
-const MAX_ROOMS = Math.max(1, Number(process.env.RACE_MAX_ROOMS || 10000));
 const PROTO_V = 1;
 const MAX_NAME = 24;
 const MAX_WPM = 300;
-const RACE_MAX_CPS = (MAX_WPM * 5) / 60; // fastest plausible typing, chars per second
-const RACE_MAX_WORDS = 400;
-const MIN_MSG_GAP = 80; // ms per-client rate limit on progress
-const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 const HEARTBEAT_MS = 15_000;
-const START_DELAY_MS = 3200;
-// Private-room passcode guessing: per IP+room and per IP, per 10 minutes.
-const PASS_FAILS_PER_ROOM = 5;
-const PASS_FAILS_PER_IP = 20;
-const passFailRoom = limiter(PASS_FAILS_PER_ROOM, 10 * 60_000);
-const passFailIp = limiter(PASS_FAILS_PER_IP, 10 * 60_000);
-
-const rooms = new Map(); // CODE -> room
 
 // ── KeyKO: 1v1 matchmaking + fight referee ─────────────────
 // Protocol (JSON):
@@ -347,7 +351,7 @@ const rooms = new Map(); // CODE -> room
 // runs ranked CPU opponents itself and declares (and records) the result.
 const ARENA_MAX_HP = 100;
 const ARENA_ROUND_MS = 99_000;
-const ARENA_PRE_FIGHT_MS = 7_500;
+const ARENA_PRE_FIGHT_MS = 12_500; // both ring walks, the face-off, then 3-2-1
 const ARENA_SKIP_TO_MS = 3_600; // client 3-2-1 countdown after skipping a CPU intro
 const ARENA_MAX_WPM = 250; // sustained ceiling for the damage cap (world-class)
 const ARENA_MAX_CPS = (ARENA_MAX_WPM * 5) / 60;
@@ -536,7 +540,7 @@ function startCpuFight(st) {
   const wpm = Math.max(18, Math.round((strength.wpm + (Math.random() - 0.5) * 10) * (0.9 + Math.random() * 0.1)));
   const cpu = {
     ws: null, isCpu: true, pid: null, fight: null, idx: 1,
-    profile: { name: TT_BOT_NAMES[Math.floor(Math.random() * TT_BOT_NAMES.length)], color: TT_COLORS[house % TT_COLORS.length], style, catchphrase: "Beep boop. Prepare to be punched." },
+    profile: { name: TT_BOT_NAMES[Math.floor(Math.random() * TT_BOT_NAMES.length)], color: TT_COLORS[house % TT_COLORS.length], style, catchphrase: "I don't get tired. You do." },
     stats: { played: 0, wins: 0, trophies: ARENA_MINS[arena], bestWpm: strength.wpm },
   };
   const words = serverFightWords();
@@ -682,9 +686,9 @@ function arenaClose(st) {
 //   s->c {t:"tt.f", bout, side, s} | {t:"tt.boutOver", bout, winner, reason, hp, dealt, match?}
 const TT_MAX_ROOMS = Math.max(1, Number(process.env.TT_MAX_ROOMS || 2000));
 const TT_ROOM_TTL_MS = 3 * 60 * 60 * 1000;
-const TT_FIRST_MS = 6500; // bout intro + 3-2-1 before bout 1
+const TT_FIRST_MS = 12_500; // ring walks + 3-2-1 before bout 1
 const TT_GAP_MS = 6500; // the K.O. + bout result card between bouts
-const TT_NEXT_MS = 6500; // intro + 3-2-1 before bout 2
+const TT_NEXT_MS = 11_000; // ring walks + 3-2-1 before bout 2
 const TT_MATCH_WORDS = 300; // bout 2 starts 120 words in
 const TT_TIERS = {
   rookie: { wpm: 28, acc: 0.9 },
@@ -695,8 +699,9 @@ const TT_TIERS = {
 };
 const ttTier = (id) => (typeof id === "string" && Object.hasOwn(TT_TIERS, id) ? TT_TIERS[id] : TT_TIERS.brawler);
 const TT_BOT_NAMES = [
-  "Inkblot", "Scribbles", "Doodlebug", "Smudge", "Eraser Ed", "Graphite Gus", "Margin Max", "Crosshatch",
-  "Pencil Pete", "Squiggle", "Blotto", "Sketchy Sam", "Lefty Lines", "Charcoal", "Stickler", "Nib", "Quill", "Tracer",
+  "Knuckles Kane", "Duke Mercer", "Razor Ruiz", "Kid Dynamo", "Vince Calder", "Hammer Holt",
+  "Silk Santos", "Cobra Quinn", "Rocco Vale", "Maddox Reed", "Slate Harlan", "Rico Storm",
+  "Bishop Drake", "Lefty Moran", "Atlas Boone", "Dante Cross", "Nico Flint", "Ace Tanaka",
 ];
 const TT_COLORS = ["#e63946", "#1d4ed8", "#15803d", "#ea580c", "#7e22ce", "#1f2937"];
 // Same order as FIGHT_STYLES in src/arena/game/rules.ts (house fighters index into it).
@@ -1091,49 +1096,6 @@ function sanitizeName(raw) {
   return out.trim().slice(0, MAX_NAME) || "You";
 }
 
-function sanitizeMode(m) {
-  const o = m && typeof m === "object" ? m : {};
-  if (o.kind === "time") {
-    const s = [15, 30, 60, 120].includes(o.seconds) ? o.seconds : 30;
-    return { kind: "time", seconds: s };
-  }
-  const c = [10, 25, 50, 100].includes(o.count) ? o.count : 50;
-  return { kind: "words", count: c };
-}
-
-function sanitizeWords(w) {
-  if (!Array.isArray(w)) return null;
-  const out = w.filter((x) => typeof x === "string" && x.length > 0).map((x) => x.slice(0, 40)).slice(0, RACE_MAX_WORDS);
-  return out.length >= 5 ? out : null;
-}
-
-function sanitizeLimit(n) {
-  return [2, 4, 8, 16, 32].includes(n) ? n : 8;
-}
-
-/** cum[k] = characters needed to type the first k words with their spaces. */
-function prefixChars(words) {
-  const cum = new Float64Array(words.length + 1);
-  for (let i = 0; i < words.length; i++) cum[i + 1] = cum[i] + words[i].length + 1;
-  return cum;
-}
-
-/** Most whole words a typist at MAX_WPM could have finished `sinceMs` after the start. */
-function maxWordsTyped(room, sinceMs) {
-  // +1 char: the last word of a words race finishes without a trailing space.
-  const allowed = (Math.max(0, sinceMs) / 1000 + 1) * RACE_MAX_CPS + 1;
-  let lo = 0, hi = room.words.length;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (room.cum[mid] <= allowed) lo = mid; else hi = mid - 1;
-  }
-  return lo;
-}
-
-function rosterOf(room) {
-  return [...room.players.values()];
-}
-
 function send(ws, msg) {
   if (ws && ws.readyState === 1) {
     try {
@@ -1144,74 +1106,14 @@ function send(ws, msg) {
   }
 }
 
-function broadcast(room, msg, exceptId) {
-  for (const [id, sock] of room.sockets) {
-    if (id !== exceptId) send(sock, msg);
-  }
-}
-
-function emitRoster(room) {
-  const roster = rosterOf(room);
-  broadcast(room, { t: "roster", players: roster });
-  return roster;
-}
-
-function checkAllDone(room) {
-  const list = rosterOf(room);
-  if (list.length > 0 && list.every((p) => p.finished)) {
-    broadcast(room, { t: "allDone" });
-  }
-}
-
-function closeRoom(code) {
-  rooms.delete(code);
-}
-
-function detachClient(room, code, clientId, notify = true) {
-  room.players.delete(clientId);
-  room.sockets.delete(clientId);
-  room.lastMsgAt.delete(clientId);
-  if (room.players.size === 0) {
-    // Never leave a joinable room without a live host. A fresh host can create
-    // a new room with this code after all participants have disconnected.
-    closeRoom(code);
-    return;
-  }
-  // Host migration: oldest remaining player becomes host.
-  if (room.hostId === clientId) {
-    const next = [...room.players.keys()][0];
-    room.hostId = next;
-    broadcast(room, { t: "hostMigrated", newHostId: next });
-  }
-  if (notify) emitRoster(room);
-}
-
-setInterval(() => {
-  const now = Date.now();
-  for (const [code, room] of rooms) {
-    if (now - room.createdAt > ROOM_TTL_MS) {
-      for (const [, sock] of room.sockets) {
-        send(sock, { t: "hostLeft" });
-        try {
-          sock.close();
-        } catch {}
-      }
-      closeRoom(code);
-      continue;
-    }
-  }
-}, 30_000).unref?.();
-
 // ── Live numbers (health check + stats dashboard) ───────────────────
 function liveSnapshot() {
-  let racers = 0;
-  for (const r of rooms.values()) racers += r.players.size;
   let fights = 0, cpuFights = 0;
   for (const f of activeFights) { if (f.cpu) cpuFights++; else fights++; }
   let teamPlayers = 0;
   for (const r of teamRooms.values()) teamPlayers += ttHumans(r).length;
   return {
-    connections: wss.clients.size, raceRooms: rooms.size, racers, searching: mmQueue.length,
+    connections: wss.clients.size, searching: mmQueue.length,
     fights, cpuFights, teamRooms: teamRooms.size, teamPlayers, leaderboardPlayers: lb.size,
   };
 }
@@ -1291,7 +1193,7 @@ const httpServer = createServer((req, res) => {
   }
   if (req.method === "GET" && pathname === "/healthz") {
     res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ status: "ok", rooms: rooms.size, teamRooms: teamRooms.size, connections: wss.clients.size }));
+    res.end(JSON.stringify({ status: "ok", teamRooms: teamRooms.size, connections: wss.clients.size }));
     return;
   }
   res.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
@@ -1331,15 +1233,9 @@ wss.on("connection", (ws, req) => {
     ws.isAlive = true;
   });
   stats.connection(ws.ip, String(req?.headers?.["user-agent"] || "").slice(0, 300), wss.clients.size);
-  let roomCode = null;
-  let clientId = null;
-  let welcomed = false;
   const arenaState = { ws, fight: null, idx: 0, arena: false };
   let msgWindow = Date.now();
   let msgCount = 0;
-
-  const passBlocked = (code) =>
-    passFailRoom.count(`${ws.ip}|${code}`) >= PASS_FAILS_PER_ROOM || passFailIp.count(ws.ip) >= PASS_FAILS_PER_IP;
 
   ws.on("message", (buf) => {
     // Flood guard: an honest client sends a few messages per second.
@@ -1356,202 +1252,16 @@ wss.on("connection", (ws, req) => {
       return;
     }
     if (!m || typeof m.t !== "string") return;
-    if (!welcomed && handleArena(ws, m, arenaState)) return;
-    // One socket, one mode: an arena / tag team connection never turns into
-    // a race connection (it would strand its fight or team room).
-    if (arenaState.arena) return;
-
-    // ── lobby ──────────────────────────────────────────────
-    if (!welcomed) {
-      if (m.v !== PROTO_V) {
-        send(ws, { t: "reject", reason: "Outdated app — refresh to update" });
-        ws.close();
-        return;
-      }
-      if (m.t === "create") {
-        const code = cleanStr(m.code, 12).toUpperCase();
-        if (!/^[A-Z0-9]{3,12}$/.test(code)) {
-          send(ws, { t: "reject", reason: "Bad room code" });
-          ws.close();
-          return;
-        }
-        if (rooms.has(code)) {
-          send(ws, { t: "reject", reason: "Code taken — retry" });
-          ws.close();
-          return;
-        }
-        if (rooms.size >= MAX_ROOMS) {
-          send(ws, { t: "reject", reason: "Race service is at capacity — try again shortly" });
-          ws.close();
-          return;
-        }
-        const words = sanitizeWords(m.words);
-        if (!words) {
-          send(ws, { t: "reject", reason: "Bad word list" });
-          ws.close();
-          return;
-        }
-        const limit = sanitizeLimit(m.limit);
-        const mode = sanitizeMode(m.mode);
-        const passcode = typeof m.passcode === "string" && m.passcode.length > 0 ? m.passcode.slice(0, 64) : "";
-        clientId = cleanStr(m.clientId, 64) || `c-${Date.now().toString(36)}`;
-        const room = {
-          code,
-          words,
-          cum: prefixChars(words),
-          limit,
-          passcode,
-          mode,
-          hostId: clientId,
-          players: new Map(),
-          sockets: new Map(),
-          lastMsgAt: new Map(),
-          createdAt: Date.now(),
-          startsAt: null,
-        };
-        const me = { id: clientId, name: sanitizeName(m.name), progress: 0, wpm: 0, finished: false };
-        room.players.set(clientId, me);
-        room.sockets.set(clientId, ws);
-        rooms.set(code, room);
-        roomCode = code;
-        welcomed = true;
-        stats.count("raceRoomsCreated");
-        send(ws, {
-          t: "welcome",
-          youId: clientId,
-          roster: rosterOf(room),
-          words,
-          limit,
-          isPrivate: !!passcode,
-          mode,
-          startsAt: null,
-          startsIn: null,
-        });
-        return;
-      }
-      if (m.t === "join") {
-        const code = cleanStr(m.code, 12).toUpperCase();
-        const room = rooms.get(code);
-        if (!room) {
-          send(ws, { t: "reject", reason: "Room not found — host may be offline" });
-          ws.close();
-          return;
-        }
-        if (room.passcode && passBlocked(code)) {
-          send(ws, { t: "reject", reason: "Too many wrong passcodes — try again in a few minutes" });
-          ws.close();
-          return;
-        }
-        if (room.players.size >= room.limit) {
-          send(ws, { t: "reject", reason: `Room is full (${room.players.size}/${room.limit})` });
-          ws.close();
-          return;
-        }
-        const pass = typeof m.passcode === "string" ? m.passcode.slice(0, 64) : "";
-        if (room.passcode && !safeEqual(pass, room.passcode)) {
-          passFailRoom.ok(`${ws.ip}|${code}`);
-          passFailIp.ok(ws.ip);
-          send(ws, { t: "reject", reason: "Wrong passcode" });
-          ws.close();
-          return;
-        }
-        clientId = cleanStr(m.clientId, 64) || `c-${Date.now().toString(36)}`;
-        if (room.players.has(clientId)) clientId = `${clientId}-${Math.random().toString(36).slice(2, 6)}`;
-        const me = { id: clientId, name: sanitizeName(m.name), progress: 0, wpm: 0, finished: false };
-        room.players.set(clientId, me);
-        room.sockets.set(clientId, ws);
-        roomCode = code;
-        welcomed = true;
-        stats.count("raceJoins");
-        send(ws, {
-          t: "welcome",
-          youId: clientId,
-          roster: rosterOf(room),
-          words: room.words,
-          limit: room.limit,
-          isPrivate: !!room.passcode,
-          mode: room.mode,
-          startsAt: room.startsAt,
-          startsIn: room.startsAt == null ? null : room.startsAt - Date.now(),
-        });
-        emitRoster(room);
-        return;
-      }
-      return;
-    }
-
-    // ── in-room ────────────────────────────────────────────
-    const room = rooms.get(roomCode);
-    if (!room || !room.players.has(clientId)) return;
-
-    if (m.t === "progress") {
-      const now = Date.now();
-      // No race running yet (or a guest trying to finish before the host
-      // starts): progress only counts once the countdown has ended.
-      if (room.startsAt == null || now < room.startsAt) return;
-      if (now - (room.lastMsgAt.get(clientId) ?? 0) < MIN_MSG_GAP) return;
-      room.lastMsgAt.set(clientId, now);
-      const cur = room.players.get(clientId);
-      if (!cur || cur.finished) return;
-      let p = Math.max(0, Math.min(100, Math.round(Number(m.p))));
-      let wpm = Math.max(0, Math.min(MAX_WPM, Math.round(Number(m.wpm))));
-      if (!Number.isFinite(p) || !Number.isFinite(wpm)) return;
-      // Plausibility: nobody types faster than MAX_WPM, so progress (and the
-      // WPM it implies) can't run ahead of the clock. Clamp instead of
-      // rejecting so a borderline honest update still moves the bar.
-      const since = now - room.startsAt;
-      const total = room.words.length;
-      const reachable = maxWordsTyped(room, since);
-      p = Math.min(p, Math.min(100, Math.ceil(((reachable + 1) / total) * 100)));
-      const wordsDone = Math.min(total, Math.floor((p / 100) * total) + 1);
-      const wpmMax = room.cum[wordsDone] / 5 / (Math.max(since, 2000) / 60000);
-      wpm = Math.min(wpm, Math.ceil(wpmMax * 1.15) + 5);
-      let finished = m.finished === true;
-      if (finished) {
-        const ranOut = reachable >= total;
-        finished = room.mode.kind === "time"
-          ? ranOut || since >= room.mode.seconds * 1000 - 1500
-          : ranOut;
-      }
-      // Time races keep partial progress so standings reflect words typed.
-      cur.progress = finished && room.mode.kind === "words" ? 100 : p;
-      cur.wpm = wpm;
-      if (finished) {
-        cur.finished = true;
-        cur.finishedAt = now; // server time: comparable across every player
-      }
-      emitRoster(room);
-      if (finished) checkAllDone(room);
-    } else if (m.t === "start") {
-      if (room.hostId !== clientId) return; // guests can't start
-      room.startsAt = Date.now() + START_DELAY_MS;
-      for (const pl of room.players.values()) {
-        pl.progress = 0;
-        pl.wpm = 0;
-        pl.finished = false;
-        delete pl.finishedAt;
-      }
-      stats.count("racesStarted");
-      broadcast(room, { t: "countdown", startsAt: room.startsAt, startsIn: START_DELAY_MS });
-      emitRoster(room);
-    } else if (m.t === "ping") {
-      send(ws, { t: "pong", now: m.now });
-    } else if (m.t === "bye") {
-      detachClient(room, roomCode, clientId);
-      welcomed = false;
-      try {
-        ws.close();
-      } catch {}
+    if (handleArena(ws, m, arenaState)) return;
+    // Race rooms were retired with the classic app; a cached old client that
+    // still asks for one gets a clear answer instead of silence.
+    if (m.t === "create" || m.t === "join") {
+      send(ws, { t: "reject", reason: "Race rooms have been retired — refresh to play KeyKO" });
+      ws.close();
     }
   });
 
-  ws.on("close", () => {
-    arenaClose(arenaState);
-    if (roomCode && clientId) {
-      const room = rooms.get(roomCode);
-      if (room && room.players.has(clientId)) detachClient(room, roomCode, clientId);
-    }
-  });
+  ws.on("close", () => arenaClose(arenaState));
 
   ws.on("error", () => {});
 });
@@ -1577,7 +1287,7 @@ async function shutdown(sig) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[race-server] ${sig}: saving and exiting`);
-  await Promise.allSettled([stats.flush(), lbDirty ? saveLb(() => [...lb.values()]) : null]);
+  await Promise.allSettled([stats.flush(), lbDirty ? saveLb(() => [...lb.values()]) : null, lbDb?.drain(5000)]);
   process.exit(0);
 }
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
@@ -1586,9 +1296,10 @@ process.on("SIGINT", () => void shutdown("SIGINT"));
 httpServer.listen(PORT, () => {
   const address = httpServer.address();
   const port = typeof address === "object" && address ? address.port : PORT;
-  console.log(`[race-server] listening on :${port} — ${rooms.size} rooms, ${lb.size} leaderboard players`);
+  console.log(`[race-server] listening on :${port} — ${lb.size} leaderboard players`);
   console.log(`[race-server] client IPs from: ${TRUST_PROXY === "none" ? "TCP peer (TRUST_PROXY=none)" : `${TRUST_PROXY} proxy headers`}`);
   if (!ALLOWED_ORIGINS.length) console.warn("[race-server] ALLOWED_ORIGINS is not set: any website can open WebSockets to this relay");
+  console.log(`[race-server] leaderboard database: ${lbDb ? "Supabase" : "off (set SUPABASE_SECRET_KEY for the live leaderboard)"}`);
   console.log(`[race-server] stats dashboard: ${STATS_TOKEN ? `http://localhost:${port}/admin` : "off (set STATS_TOKEN to enable /admin)"}`);
   console.log(`[race-server] health: http://localhost:${port}/healthz`);
 });

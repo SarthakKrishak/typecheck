@@ -1,6 +1,6 @@
-// Server-side word pool for arena fights (lowercase subset of COMMON_WORDS in
-// src/data/words.ts). The relay picks every fight's words itself, so no player
-// can hand it a repetitive or pre-memorised list. Regenerate if that list changes.
+// The word pool for every fight, shared by the relay and the app. The relay
+// picks online bouts' words itself, so no player can hand it a repetitive or
+// pre-memorised list; the app uses the pool for bouts on this device.
 export const FIGHT_WORDS = Object.freeze([
   "the", "be", "to", "of", "and", "a", "in", "that", "have", "it", "for", "not", "on", "with", "he", "as",
   "you", "do", "at", "this", "but", "his", "by", "from", "they", "we", "say", "her", "she", "or", "an", "will",

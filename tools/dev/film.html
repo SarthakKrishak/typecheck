@@ -1,0 +1,4 @@
+<!doctype html><title>film</title><script type=module>
+import { filmCrowd } from "./film-crowd.ts";
+const b = await filmCrowd(); const r = await fetch("http://localhost:5199/crowd.webp", { method: "POST", body: b }); document.title = "saved " + b.size + " " + r.status;
+</script>

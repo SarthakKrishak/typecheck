@@ -5,17 +5,12 @@ title: "[bug] "
 labels: bug
 ---
 
-**Describe the bug**
-A clear description. Include `localStorage` keys if relevant (`typing-settings-v7`).
+**What happened, and what did you expect?**
 
-**To Reproduce**
-Steps, Mode (`time 30`?), Theme, Browser, OS (Win/Mac for `Ctrl` vs `⌘`).
+**Steps to reproduce**
+Include the mode (ranked, duel, tag team or quick fight) and the sport.
 
-**Expected**
-What should happen (no login, local only).
+**Device**
+Browser, operating system, and keyboard or touch.
 
-**Screenshots / WPM**
-If UI, add screenshot. If typing engine, add `WPM/acc` and `Result` JSON.
-
-**Additional**
-`npm run build` version, `vite` log.
+**Screenshots or console errors**
